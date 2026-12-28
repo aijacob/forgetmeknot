@@ -1,0 +1,6 @@
+{
+  "name": "forgetmeknot",
+  "owner": { "name": "Athul Iyju Jacob" },
+  "description": "Encrypted memory for AI agents that does not believe everything it reads.",
+  "plugins": [{ "name": "forgetmeknot", "source": "./", "description": "Encrypted, local-first memory across sessions." }]
+}

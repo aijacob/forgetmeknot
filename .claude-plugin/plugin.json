@@ -1,0 +1,11 @@
+{
+  "name": "forgetmeknot",
+  "version": "0.1.0",
+  "description": "Encrypted, local-first memory across sessions. No server, no API key, no poisoned memories.",
+  "author": { "name": "Athul Iyju Jacob", "url": "https://athuliyjujacob.com" },
+  "homepage": "https://github.com/aijacob/forgetmeknot",
+  "repository": "https://github.com/aijacob/forgetmeknot",
+  "license": "Apache-2.0",
+  "keywords": ["memory", "mcp", "security"],
+  "mcpServers": { "forgetmeknot": { "command": "node", "args": ["${CLAUDE_PLUGIN_ROOT}/src/cli.js", "mcp"] } }
+}
