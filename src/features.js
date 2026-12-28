@@ -30,7 +30,7 @@ export const features = {
     if (!ids.length) return;
     try {
       const u = this.store.getSide(bank, 'use') ?? {};
-      const now = Math.round(Date.now() / 1000);
+      const now = Math.floor(Date.now() / 1000);
       for (const id of ids) { const x = u[id] ?? [0, 0]; u[id] = [x[0] + 1, now]; }
       this.store.setSide(bank, 'use', u);
     } catch { /* counting is a nicety. A busy database must not fail a search. */ }

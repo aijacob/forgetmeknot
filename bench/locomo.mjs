@@ -1,4 +1,4 @@
-// Evidence recall on LoCoMo (Maharana et al., 2024). No model is used anywhere.
+// Evidence recall on LoCoMo (Maharana et al., 2024). No outside model is used.
 // Question: of the conversation turns the dataset marks as evidence, how many does recall() return?
 // This is NOT the question-answering accuracy other memory tools publish. Do not compare the two.
 // The dataset is CC BY-NC 4.0 and is downloaded, not shipped.
@@ -17,7 +17,7 @@ const MON = 'January February March April May June July August September October
 const when = (s) => { const m = /(\d+):(\d+) (am|pm) on (\d+) (\w+), (\d+)/.exec(s); return Date.UTC(+m[6], MON.indexOf(m[5]), +m[4], (+m[1] % 12) + (m[3] === 'pm' ? 12 : 0), +m[2]); };
 const CAT = { 1: 'multi-hop', 2: 'temporal', 3: 'open-domain', 4: 'single-hop' };
 const variants = {
-  full: {}, 'keyword only': { off: ['graph', 'temporal'] },
+  full: {}, 'no network': { off: ['network'] }, 'words only': { off: ['network', 'semantic', 'family', 'graph', 'temporal'] },
 };
 const K = [5, 10, 20];
 const sum = {};

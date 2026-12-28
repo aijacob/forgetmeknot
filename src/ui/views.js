@@ -38,7 +38,11 @@ export async function inspectMemory(id) {
     h('div.actions', null,
       fact && btn('Edit', edit, { icon: 'edit' }),
       fact && S.admin && btn(m.pinned ? 'Unpin' : 'Pin', act(async () => { await api('PATCH', `/memories/${id}`, { pinned: !m.pinned }); again(); }), { icon: 'pin' }),
+      fact && S.admin && !m.retired && btn('Set aside', () => retire(id), { icon: 'folder' }),
+      m.retired && S.admin && btn('Bring back', act(async () => { await post('/restore', { ids: [id] }); say('Back in use'); again(); }), { icon: 'refresh', kind: 'primary' }),
       btn('Forget', () => ask('Forget this memory?', 'It is deleted for good, together with everything that was worked out from it.', 'Forget', async () => { await post('/forget', { ids: [id] }); closeSide(); say('Forgotten'); refresh(); }), { icon: 'trash' })),
+    m.retired && h('p.gap', null, `Set aside on ${date(m.retired.at)}${m.retired.reason ? `: ${m.retired.reason}` : ''}. Agents do not see it.`),
+    m.reasons?.length > 0 && h('section', null, h('h3', null, 'Cause and effect'), h('ol.trail', null, m.reasons.map((x) => h('li', null, icon('link', 14), h('div', null, h('button.link', { type: 'button', onclick: () => inspectMemory(x.id) }, rich(x.text)), h('p.meta', null, x.how === 'reason' ? 'gives the reason' : 'came first')))))),
     d && h('section.split', null, h('h3', null, 'Two sources disagree'), h('blockquote', null, rich(d.quote)), h('p.meta', null, `${WHO[SOURCES[3 - d.trust]] ?? 'Another source'}, ${date(d.at)}`), S.admin && h('div.actions', null, btn('Keep mine', act(async () => { await post(`/memories/${id}/confirm`); again(); })), btn('Take the other', act(async () => { await post(`/memories/${id}/accept`); again(); })))),
     names,
     m.evidence?.length > 0 && h('section', null, h('h3', null, m.evidence.length > 1 ? `Backed by ${m.evidence.length} sources` : 'Where it comes from'), h('ol.trail', null, m.evidence.map((e) => h('li', null, flower(e.trust, 14), h('div', null, h('p', null, rich(e.quote)), h('p.meta', null, `${WHO[e.trust]}, ${date(e.at)}`)))))),
@@ -46,6 +50,12 @@ export async function inspectMemory(id) {
     (m.document || m.context || m.tags?.length > 0) && h('section', null, h('h3', null, 'Details'), h('dl', null, m.context && [h('dt', null, 'About'), h('dd', null, m.context)], talk ? [h('dt', null, 'Learned in'), h('dd', null, h('a', { href: `#/conversations/${enc(talk)}` }, 'A conversation'))] : m.document && [h('dt', null, 'Document'), h('dd', null, h('button.link', { type: 'button', onclick: () => inspectDocument(m.document) }, m.document))], m.tags?.length > 0 && [h('dt', null, 'Tags'), h('dd', null, m.tags.join(', '))])),
   ]);
   try { const g = await get('/graph?limit=600'); const t = m.text.toLowerCase(); names.replaceChildren(...g.nodes.filter((n) => t.includes(n.name.toLowerCase())).slice(0, 8).map((n) => h('button.chip', { type: 'button', onclick: () => inspectName(n.name) }, flower(n.by, 14), n.type === 'file' ? n.name.split('/').at(-1) : n.name))); } catch { /* chips are extra */ }
+}
+
+function retire(id) {
+  const why = h('input', { maxlength: 300, placeholder: 'The server was switched off' });
+  const d = dialog('Set this memory aside', h('form.stack', { onsubmit: act(async (e) => { e.preventDefault(); await post('/retire', { ids: [id], reason: why.value || undefined }); d.close(); closeSide(); say('Set aside', false, ['Undo', act(async () => { await post('/restore', { ids: [id] }); refresh(); })]); refresh(); }) }, h('p.second', null, 'For things that are no longer true and have no replacement. Agents stop seeing it, and you can bring it back any time.'), field('Why', why), h('div.actions', null, h('button.btn.primary', { type: 'submit' }, 'Set aside'))));
+  why.focus();
 }
 
 // ---- side panel: a name ----
@@ -86,17 +96,46 @@ async function inspectDocument(id) {
 export function compose() {
   const text = h('textarea', { rows: 5, required: true, placeholder: 'We chose Fly.io because long jobs timed out on Vercel' }), tags = h('input', { placeholder: 'shipping, money' });
   const from = h('select', null, S.admin && h('option', { value: 'user' }, 'Me'), h('option', { value: 'agent' }, 'An agent'), h('option', { value: 'repo' }, 'The project files'), h('option', { value: 'external' }, 'Somewhere else, such as a web page or an email'));
+  const body = () => ({ content: text.value, source: from.value, tags: tags.value.split(',').map((t) => t.trim()).filter(Boolean) });
   const send = act(async (e) => {
     e.preventDefault();
-    const r = await post('/retain', { content: text.value, source: from.value, tags: tags.value.split(',').map((t) => t.trim()).filter(Boolean) });
+    const r = await post('/retain', body());
     const red = Object.keys(r.redacted ?? {});
     d.close();
     say([r.quarantined ? `${count(r.quarantined, 'line')} held back for review` : r.stored ? `Saved ${count(r.stored, 'memory', 'memories')}` : 'Already known', red.length ? `removed ${red.join(', ')}` : ''].filter(Boolean).join(', '));
     refresh();
   });
-  const d = dialog('Add a memory', h('form.stack', { onsubmit: send }, field('What should be remembered', text, 'One clear statement per line. Keys and passwords are taken out before saving.'), field('Who says so', from), field('Tags', tags), h('div.actions', null, h('button.btn.primary', { type: 'submit' }, 'Save'))));
+  // Shows how the text will be split, tagged and cleaned before anything is written
+  const plan = h('div.plan', { 'aria-live': 'polite' });
+  let wait, run = 0;
+  const look = () => { clearTimeout(wait); wait = setTimeout(async () => {
+    const mine = ++run;
+    if (text.value.trim().length < 8) return plan.replaceChildren();
+    try {
+      const r = await post('/retain', { ...body(), dryRun: true });
+      if (mine !== run) return;
+      plan.replaceChildren(h('h3', null, r.stored ? [r.stored - r.quarantined && `${count(r.stored - r.quarantined, 'memory', 'memories')} will be saved`, r.quarantined && `${r.quarantined} held back`].filter(Boolean).join(', ') : r.duplicates ? 'Already known' : 'Nothing to save'), ...r.memories.map((m) => h('div', { class: m.held ? 'plan-row held' : 'plan-row' }, flower(from.value, 15), h('div', null, h('p', null, rich(m.text)), h('div.meta', null, m.held && h('span.warn', null, 'Reads like an order, will be held back'), m.names.slice(0, 5).map((n) => h('span', null, n)), m.tags.map((t) => h('span', null, t)))))));
+    } catch { /* a preview is a nicety */ }
+  }, 260); };
+  for (const el of [text, tags, from]) el.addEventListener('input', look);
+  const d = dialog('Add a memory', h('form.stack', { onsubmit: send }, field('What should be remembered', text, 'One clear statement per line. Keys and passwords are taken out before saving.'), plan, h('div.two', null, field('Who says so', from), field('Tags', tags)), h('div.actions', null, h('button.btn.primary', { type: 'submit' }, 'Save'))), { wide: true });
   text.addEventListener('keydown', (e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); text.form.requestSubmit(); } });
   text.focus();
+}
+
+const listOf = (l) => (l.length < 2 ? l : l.flatMap((x, i) => (i ? [i === l.length - 1 ? ' and ' : ', ', x] : [x])));
+/** The week as sentences, not as tiles. */
+function weekLine(w) {
+  const nm = (n) => h('button.name', { type: 'button', onclick: () => inspectName(n.name) }, flower(n.by, 14), n.name);
+  return h('div.week-line', null,
+    h('p', null, `${count(w.learned, 'new memory', 'new memories')}${w.conversations ? ` from ${count(w.conversations, 'conversation')}` : ''}. ${[w.decisions.length && count(w.decisions.length, 'decision'), w.fixes.length && count(w.fixes.length, 'problem or fix', 'problems and fixes'), w.done.length && `${count(w.done.length, 'task')} finished`].filter(Boolean).join(', ') || 'No decisions'}.`),
+    w.busiest.length > 0 && h('p', null, 'Mostly about ', listOf(w.busiest.slice(0, 3).map(nm)), '.'),
+    w.newNames.length > 0 && h('p', null, 'New: ', listOf(w.newNames.slice(0, 4).map(nm)), '.'));
+}
+function taskRow(t) {
+  const c = h('input', { type: 'checkbox', checked: t.state === 'done', 'aria-label': `Done: ${t.text}`, onchange: act(async () => { await post('/tasks', { id: t.id, state: c.checked ? 'done' : 'open' }); refresh(); }) });
+  const wait = t.waitsFor?.length > 0;
+  return h('li', { class: `${t.state}${wait ? ' waits' : ''}` }, c, h('div', null, h('p', null, rich(t.text)), (t.state === 'doing' || wait || t.note || t.source === 'agent') && h('div.meta', null, t.state === 'doing' && h('span', null, 'Started'), wait && h('span', null, 'Waits for another task'), t.source === 'agent' && h('span', null, 'Added by an agent'), t.note && h('span', null, t.note))));
 }
 
 const legend = (n) => h('ul.legend', null, SOURCES.filter((s) => n[s]).map((s) => h('li', null, flower(s, 15), h('span', null, WHO[s]), h('b', null, num(n[s])))));
@@ -131,7 +170,7 @@ const REASON = { held: ['text held back', 'texts held back'], disagreement: ['di
 
 export const VIEWS = {
   async home(page) {
-    const [o, g] = await Promise.all([get('/overview'), get('/graph?limit=90')]);
+    const [o, g, week, tasks] = await Promise.all([get('/overview'), get('/graph?limit=90'), get('/recap?days=7'), get('/tasks')]);
     const map = new FlowerMap({ still: true, onpick: (n) => inspectName(n.name, map), label: `Map of ${count(g.nodes.length, 'name')} and how they are tied together` });
     const line = timeline(o.weeks, g, map);
     const total = SOURCES.reduce((n, s) => n + o.visible[s], 0);
@@ -143,6 +182,8 @@ export const VIEWS = {
       h('section', null, h('h2', null, 'Latest'), h('div.list', null, o.recent.map((m) => memoryRow(m))), h('a.more', { href: '#/memories' }, `All ${count(total, 'memory', 'memories')}`)),
       h('div.stack-l', null,
         needs.length > 0 && S.admin && h('section', null, h('h2', null, 'Needs you'), h('ul.needs', null, needs.map(([k, n]) => h('li', null, h('a', { href: '#/review' }, h('b', null, num(n)), h('span', null, REASON[k][n === 1 ? 0 : 1]), icon('right')))))),
+        tasks.length > 0 && h('section', null, h('h2', null, 'Open work'), h('ul.todo', null, tasks.slice(0, 5).map(taskRow)), h('a.more', { href: '#/tasks' }, 'All tasks')),
+        week.learned > 0 && h('section', null, h('h2', null, 'Last 7 days'), weekLine(week)),
         o.changed.length > 0 && h('section', null, h('h2', null, 'Changed its mind'), h('div.list', null, o.changed.map((m) => h('button.change', { type: 'button', onclick: () => inspectMemory(m.id) }, h('p.gone', null, rich(m.was)), h('p', null, rich(m.text)), h('p.meta', null, when(m.date)))))),
         o.pinned.length > 0 && h('section', null, h('h2', null, 'Pinned'), h('div.list', null, o.pinned.map((m) => memoryRow(m)))))));
     return () => { line?.stop(); map.destroy(); };
@@ -159,6 +200,7 @@ export const VIEWS = {
       e?.preventDefault();
       if (!q.value.trim()) { map.light(null); note.textContent = ''; return; }
       const r = await post('/recall', { query: q.value, limit: 8, include: ['names'] });
+      r.memories = r.memories.filter((m) => m.score >= r.memories[0].score * 0.45);
       const ids = idsOf(r.memories, g);
       map.light(ids.length ? ids : null);
       note.textContent = ids.length ? `${count(ids.length, 'name')} behind the closest ${count(r.memories.length, 'memory', 'memories')}` : 'Nothing on the map answers that';
@@ -222,6 +264,7 @@ export const VIEWS = {
         f?.model && h('section.said', null, h('p.big', null, rich(f.answer)), h('p.meta', null, f.citations.length ? `From ${f.citations.map((c) => cite(c) && `no. ${cite(c)}`).filter(Boolean).join(', ') || count(f.citations.length, 'memory', 'memories')}` : 'No memory was cited')),
         f?.missing?.length > 0 && h('p.gap', null, f.missing.join(' ')),
         past && h('p.gap', null, `As things stood on ${date(past)}`),
+        r.fit === 'weak' && h('p.gap', null, 'Nothing stored answers this directly. These are only the nearest.'),
         h('h2', null, f?.model ? 'Evidence' : 'Closest memories'),
         h('div.list', null, r.memories.map((m, i) => memoryRow(m, { extra: whyRow(m) }))),
         r.hidden.external > 0 && h('p.meta', null, `${count(r.hidden.external, 'match', 'matches')} from outside text left out`),
@@ -297,9 +340,9 @@ export const VIEWS = {
   },
 
   async review(page) {
-    const r = await get('/review');
+    const [r, twins, aside] = await Promise.all([get('/review'), get('/lookalikes'), get('/retired')]);
     page.append(head('Review', 'What the memory cannot settle by itself'));
-    if (!r.total) return page.append(empty('Nothing needs you', 'Held back text, disagreements and fading memories show up here.'));
+    if (!r.total && !twins.length && !aside.length) return page.append(empty('Nothing needs you', 'Held back text, disagreements and fading memories show up here.'));
     const done = (fn, said) => act(async () => { await fn(); say(said); await refresh(); counts(); });
     const forget = (x) => btn('Forget', done(() => post('/forget', { ids: [x.id] }), 'Forgotten'), { icon: 'trash' });
     const groups = {
@@ -308,21 +351,37 @@ export const VIEWS = {
       'missing file': ['Files that are gone', 'These mention a file that is no longer in the project.', (x) => [btn('Still right', done(() => post(`/memories/${x.id}/confirm`), 'Kept')), forget(x)]],
       fading: ['Fading', 'Old, and never used since they were saved.', (x) => [btn('Still right', done(() => post(`/memories/${x.id}/confirm`), 'Kept')), forget(x)]],
     };
+    const later = () => {
+      if (twins.length) page.append(h('section.review', null, h('h2', null, 'One name or two', h('b', null, twins.length)), h('p.second', null, 'These look like two spellings of the same thing.'), twins.map((x) => h('div.case.pair', null, h('p', null, h('strong', null, x.keep), h('span.second', null, ' and '), h('strong', null, x.other)), h('div.actions', null, btn(`Both are ${x.keep}`, done(() => post('/names/join', { keep: x.keep, others: [x.other] }), 'Joined')), btn('Two different things', done(() => post('/names/apart', { a: x.keep, b: x.other }), 'Kept apart')))))));
+      if (aside.length) page.append(h('details', null, h('summary', null, `Set aside (${aside.length})`), h('div.list', null, aside.map((m) => memoryRow(m, { extra: m.reason && h('span', null, m.reason) })))));
+    };
     for (const [k, [title, text, tools]] of Object.entries(groups)) {
       const items = r.items.filter((x) => x.why === k);
       if (items.length) page.append(h('section.review', null, h('h2', null, title, h('b', null, r.counts[k])), h('p.second', null, text), items.map((x) => h('div.case', null, x.other ? h('div.versus', null, h('div', null, h('p', null, rich(x.text)), h('p.meta', null, flower(x.source, 14), `${WHO[x.source]}, ${date(x.date)}`)), h('div', null, h('p', null, rich(x.other.text)), h('p.meta', null, flower(x.other.source, 14), `${WHO[x.other.source]}, ${date(x.other.date)}`))) : [h('p', null, rich(x.text)), h('p.meta', null, flower(x.source, 14), `${WHO[x.source]}, ${date(x.date)}${x.context ? `, ${x.context}` : ''}${x.files ? `. Gone: ${x.files.join(', ')}` : ''}`)], h('div.actions', null, tools(x))))));
     }
+    later();
+  },
+
+  async tasks(page) {
+    const all = await get('/tasks?all=1');
+    const text = h('input', { maxlength: 300, required: true, placeholder: 'What needs doing', 'aria-label': 'New task' });
+    const open = all.filter((t) => t.state !== 'done'), done = all.filter((t) => t.state === 'done').sort((a, b) => b.changed - a.changed);
+    page.append(head('Tasks', 'Work that outlives one session. Agents see what is open when they start'), h('form.inline', { onsubmit: act(async (e) => { e.preventDefault(); await post('/tasks', { text: text.value }); await refresh(); $('.v-tasks input')?.focus(); }) }, text, h('button.btn.primary', { type: 'submit' }, 'Add task')));
+    const row = (t) => { const li = taskRow(t); li.append(btn('', (e) => menu(e.currentTarget, [t.state !== 'doing' && t.state !== 'done' && { label: 'Mark as started', icon: 'play', run: act(async () => { await post('/tasks', { id: t.id, state: 'doing' }); refresh(); }) }, { label: 'Edit', icon: 'edit', run: () => editTask(t, open) }, S.admin && '-', S.admin && { label: 'Delete', icon: 'trash', danger: true, run: act(async () => { await api('DELETE', `/tasks/${t.id}`); refresh(); }) }]), { icon: 'more', name: 'Task actions', kind: 'quiet' })); return li; };
+    if (open.length) page.append(h('ul.todo.wide', null, open.map(row))); else page.append(empty(done.length ? 'All done' : 'No tasks yet', done.length ? null : 'Write down what the next session should pick up, or let a connected agent do it.'));
+    if (done.length) page.append(h('details', null, h('summary', null, `Done (${done.length})`), h('ul.todo.wide', null, done.slice(0, 100).map(row))));
   },
 
   async activity(page) {
-    const log = await api('GET', '/v1/audit?limit=300');
-    const SAY = { recall: 'Searched', retain: 'Saved', forget: 'Forgot', 'token.create': 'Made a token', 'token.revoke': 'Revoked a token', 'bank.create': 'Created a bank', 'bank.update': 'Changed bank settings', 'bank.delete': 'Deleted a bank', 'session.delete': 'Deleted a conversation', 'memory.edit': 'Edited a memory', 'memory.pin': 'Pinned a memory', 'memory.confirm': 'Confirmed a memory', 'page.set': 'Changed a page', 'page.refresh': 'Built a page', 'page.move': 'Renamed a page', 'page.delete': 'Deleted a page', 'page.clear': 'Emptied a page', 'knowledge.add': 'Stored a document', 'document.tag': 'Changed tags', reflect: 'Answered a question', export: 'Made a copy' };
+    const [log, calls] = await Promise.all([api('GET', '/v1/audit?limit=300'), api('GET', '/v1/model-calls')]);
+    const SAY = { recall: 'Searched', retain: 'Saved', forget: 'Forgot', 'token.create': 'Made a token', 'token.revoke': 'Revoked a token', 'bank.create': 'Created a bank', 'bank.update': 'Changed bank settings', 'bank.delete': 'Deleted a bank', 'session.delete': 'Deleted a conversation', 'memory.edit': 'Edited a memory', 'memory.pin': 'Pinned a memory', 'memory.confirm': 'Confirmed a memory', 'memory.retire': 'Set a memory aside', 'memory.restore': 'Brought a memory back', 'memory.sort': 'Sorted memories', 'task.add': 'Added a task', 'task.change': 'Changed a task', 'bank.rename': 'Renamed the bank', backup: 'Made a backup', 'quarantine.release': 'Let held text through', 'page.set': 'Changed a page', 'page.refresh': 'Built a page', 'page.move': 'Renamed a page', 'page.delete': 'Deleted a page', 'page.clear': 'Emptied a page', 'knowledge.add': 'Stored a document', 'document.tag': 'Changed tags', reflect: 'Answered a question', export: 'Made a copy' };
     const more = (x) => [x.hits !== undefined && x.times === 1 && count(x.hits, 'result'), x.count && count(x.count, 'memory', 'memories'), x.source && BY[x.source]?.toLowerCase(), x.quarantined > 0 && `${x.quarantined} held back`, x.access && `${x.access} access`].filter(Boolean).join(', ');
     const plain = (op) => SAY[op] ?? op.replace(/[._]/g, ' ').replace(/^./, (c) => c.toUpperCase());
     const state = h('p.meta', { 'aria-live': 'polite' });
     page.append(head('Activity', 'Every read and write, in a log that shows if anyone changed it', btn('Check integrity', act(async () => { state.textContent = 'Checking'; const v = await api('GET', '/v1/verify'); state.className = v.ok ? 'meta good' : 'meta bad'; state.textContent = v.ok ? `Intact: ${count(v.records, 'record')} and ${count(v.auditEntries, 'log entry', 'log entries')}` : v.problems.join('. '); }), { icon: 'check' })), state);
     const rows = []; // the same thing many times in a row becomes one line
     for (const x of log) { const p = rows.at(-1); if (p && p.op === x.op && p.bank === x.bank && Date.parse(p.at) - Date.parse(x.at) < 36e5) { p.times++; continue; } rows.push({ ...x, times: 1 }); }
+    if (calls.length) page.append(h('details', null, h('summary', null, `Calls to models since the app started (${calls.length})`), h('div.table.log', null, calls.map((c) => h('div.row', null, h('small.t', null, time(c.at)), h('span.grow', null, c.model), h('small', null, `${num(c.sent)} characters sent`), h('small', { class: c.ok ? '' : 'bad' }, c.ok ? `${(c.ms / 1000).toFixed(1)} s` : c.error))))));
     page.append(h('div.table.log', null, rows.map((x) => h('div.row', null, h('small.t', null, time(x.at)), h('span.grow', null, plain(x.op), x.times > 1 && h('small', null, ` ${x.times} times`)), h('small', null, more(x))))));
   },
 
@@ -342,15 +401,25 @@ export const VIEWS = {
     page.append(head('Settings', b.name),
       part('This bank', 'Used to decide what is worth keeping and how to answer', h('form.stack', { onsubmit: act(async (e) => { e.preventDefault(); await save({ mission: mission.value, sessionDays: days.value ? +days.value : b.sessionDays === null ? null : 30, retentionDays: old.value ? +old.value : null }); }) }, field('What it is for', mission), h('div.two', null, field('Keep conversations, days', days), field('Forget memories after, days', old, 'Pinned memories are kept'))), h('div.actions', null, btn('Save', (e) => e.currentTarget.closest('.stack').querySelector('form').requestSubmit(), { kind: 'primary' }))),
       part('Rules', 'Always applied when answering. The first one wins', R.length ? rules : null, h('form.inline', { onsubmit: act(async (e) => { e.preventDefault(); if (!rule.value.trim()) return; await save({ directives: [...R, { text: rule.value }] }); render({ quiet: true }); }) }, rule, h('button.btn', { type: 'submit' }, 'Add rule'))),
+      part('Categories', 'New memories are sorted into these by themselves, on this machine', sortEditor(b, save)),
       part('Judgement', 'How a model should read these memories', slide('skepticism', 'Doubt', 'Trusting', 'Skeptical'), slide('literalism', 'Reading', 'Between the lines', 'To the letter'), slide('empathy', 'Tone', 'Matter of fact', 'Warm')),
       part('When a secret turns up', 'Keys, tokens and passwords are never stored either way', field('What to do', mode)),
       part('Agents', 'Found on this machine', s.agents.length ? h('ul.agents', null, s.agents.map((a) => h('li', null, h('span', null, a.name), h('small', { class: a.on ? 'good' : '' }, a.on ? 'Connected' : 'Not connected')))) : h('p.second', null, 'No known agent was found'), h('p.meta', null, 'To connect them, run ', h('code', null, 'knot install all'))),
       part('Models', 'All optional. Search by meaning is built in and runs on this machine', conn('Answers and extraction', s.model, 'Off', 'knot model <provider> <name>'), conn('Search by meaning', s.embedder, 'Built in', 'knot embedder <provider> <name>'), conn('Sound and video', s.hears, 'Off', 'knot hears <provider> <name>'), conn('Memory for other apps', s.proxy, 'Off', 'knot proxy <provider>')),
       part('Access tokens', 'For programs that use the HTTP API', h('div.table', null, s.tokens.map((t) => h('div.row', null, h('span.grow', null, t.name), h('small', null, { read: 'Can read', write: 'Can write', admin: 'Full access' }[t.access]), h('small', null, t.banks.includes('*') ? 'all banks' : t.banks.join(', ')), h('small', null, t.expires ? `until ${date(t.expires)}` : 'no end date'), btn('Revoke', () => ask('Revoke this token?', 'Whatever uses it stops working at once.', 'Revoke', async () => { await api('DELETE', `/v1/tokens/${t.id}`); render({ quiet: true }); }))))), h('div.actions', null, btn('New token', newToken, { icon: 'plus' }))),
       part('Look', null, field('Colours', theme)),
-      part('Copy and delete', null, h('div.actions', null, btn('Encrypted copy', exportBank, { icon: 'down2' }), btn('Forget everything', () => ask(`Forget everything in ${b.name}?`, 'Every memory, document and conversation is deleted for good. Settings stay.', 'Forget everything', async () => { await post('/clear'); go('home'); render(); })), btn('Delete bank', () => ask(`Delete ${b.name}?`, 'The bank and its key are destroyed. Nothing can bring them back.', 'Delete bank', async () => { await api('DELETE', ''); location.hash = '/home'; location.reload(); }), { kind: 'danger' }))));
+      part('Copy and delete', null, h('div.actions', null, btn('Encrypted copy', exportBank, { icon: 'down2' }), btn('Rename', () => { const n = h('input', { value: b.name, required: true, maxlength: 100 }); const d = dialog('Rename bank', h('form.stack', { onsubmit: act(async (e) => { e.preventDefault(); await post('/rename', { to: n.value.trim() }); keep('fmk-bank', n.value.trim(), true); location.hash = '/home'; location.reload(); }) }, field('New name', n, 'Agents that were given this bank by name need the new one too.'), h('div.actions', null, h('button.btn.primary', { type: 'submit' }, 'Rename')))); n.select(); }, { icon: 'edit' }), btn('Forget everything', () => ask(`Forget everything in ${b.name}?`, 'Every memory, document and conversation is deleted for good. Settings stay.', 'Forget everything', async () => { await post('/clear'); go('home'); render(); })), btn('Delete bank', () => ask(`Delete ${b.name}?`, 'The bank and its key are destroyed. Nothing can bring them back.', 'Delete bank', async () => { await api('DELETE', ''); location.hash = '/home'; location.reload(); }), { kind: 'danger' }))));
   },
 };
+
+function sortEditor(b, save) {
+  const groups = Object.entries(b.sort ?? {});
+  const g = h('input', { placeholder: 'topic', maxlength: 24, value: groups.at(-1)?.[0] ?? '' }), v = h('input', { placeholder: 'billing', maxlength: 40 }), w = h('input', { placeholder: 'invoices, refunds and card payments', maxlength: 300 });
+  const put = (sort) => act(async () => { await save({ sort }); render({ quiet: true }); });
+  const without = (k, x) => { const c = structuredClone(b.sort); delete c[k][x]; if (!Object.keys(c[k]).length) delete c[k]; return c; };
+  return h('div.stack', null, groups.map(([k, vals]) => h('div', null, h('h3', null, k), h('ul.rules', null, Object.entries(vals).map(([x, about]) => h('li', null, h('span', null, x, about && h('small.second', null, `  ${about}`)), btn('', put(without(k, x)), { icon: 'x', name: `Remove ${x}`, kind: 'quiet' })))))),
+    h('form.stack', { onsubmit: act(async (e) => { e.preventDefault(); if (!g.value.trim() || !v.value.trim()) return; await put({ ...(b.sort ?? {}), [g.value.trim()]: { ...(b.sort?.[g.value.trim()] ?? {}), [v.value.trim()]: w.value } })(e); }) }, h('div.two', null, field('Group', g), field('Category', v)), field('What belongs in it', w, 'Words that describe it. They decide what is sorted in.'), h('div.actions', null, h('button.btn', { type: 'submit' }, 'Add category'), groups.length > 0 && btn('Sort what is stored', act(async () => { const r = await finished(await post('/resort')); say(`${count(r.sorted, 'memory', 'memories')} sorted`); })))));
+}
 
 const idsOf = (memories, g) => { const by = new Map(g.nodes.map((n) => [n.name.toLowerCase(), n.id])); return [...new Set(memories.flatMap((m) => (m.names ?? []).map((n) => by.get(n.toLowerCase()))).filter(Boolean))].slice(0, 24); };
 const ord = (n) => `${n}${n % 100 > 10 && n % 100 < 14 ? 'th' : { 1: 'st', 2: 'nd', 3: 'rd' }[n % 10] ?? 'th'}`;
@@ -382,6 +451,12 @@ function editPage(p) {
   const own = h('textarea', { rows: 6, value: p?.pinned ? p.text : '', placeholder: 'Leave empty to let the page write itself' });
   const d = dialog(p ? 'Edit page' : 'New page', h('form.stack', { onsubmit: act(async (e) => { e.preventDefault(); const n = name.value.trim(); if (p && p.name !== n) await post(`/pages/${enc(p.name)}/move`, { to: n }); await api('PUT', `/pages/${enc(n)}`, { question: q.value || undefined, trigger: when_.value, ...(own.value.trim() || p?.pinned ? { pinned: own.value.trim() || null } : {}) }); d.close(); go(`pages/${enc(n)}`); render(); }) }, field('Name', name, 'Use / for folders'), field('Question it answers', q), field('Bring up to date', when_), S.admin && field('Write it yourself', own), h('div.actions', null, h('button.btn.primary', { type: 'submit' }, 'Save'))));
   name.focus();
+}
+function editTask(t, open) {
+  const text = h('input', { value: t.text, required: true, maxlength: 300 }), note = h('textarea', { rows: 2, value: t.note ?? '', placeholder: 'Where things stand' }), weight = h('input', { type: 'number', min: 0, max: 9, value: t.weight ?? 0 });
+  const needs = h('select', null, h('option', { value: '' }, 'Nothing'), open.filter((o) => o.id !== t.id).map((o) => h('option', { value: o.id, selected: t.needs?.includes(o.id) }, o.text)));
+  const d = dialog('Edit task', h('form.stack', { onsubmit: act(async (e) => { e.preventDefault(); await post('/tasks', { id: t.id, text: text.value, note: note.value, weight: +weight.value, needs: needs.value ? [needs.value] : [] }); d.close(); refresh(); }) }, field('Task', text), field('Note', note), h('div.two', null, field('Waits for', needs), field('Pressing, 0 to 9', weight)), h('div.actions', null, h('button.btn.primary', { type: 'submit' }, 'Save'))));
+  text.focus();
 }
 async function versions(name) { const v = await get(`/pages/${enc(name)}/history`); dialog('Earlier versions', v.length ? h('div.stack', null, v.map((x) => h('details', null, h('summary', null, time(x.at)), prose(x.text)))) : h('p.second', null, 'This page has not changed yet'), { wide: true }); }
 function addWeb() { const u = h('input', { type: 'url', required: true, placeholder: 'https://' }); const d = dialog('Add a web page', h('form.stack', { onsubmit: act(async (e) => { e.preventDefault(); const r = await finished(await post('/web', { url: u.value })); d.close(); say(`${count(r.passages, 'passage')} stored${r.quarantined ? `, ${r.quarantined} held back` : ''}`); refresh(); }) }, field('Address', u, 'Web pages always count as outside text. Agents see them only when they ask for outside text.'), h('div.actions', null, h('button.btn.primary', { type: 'submit' }, 'Read page')))); u.focus(); }

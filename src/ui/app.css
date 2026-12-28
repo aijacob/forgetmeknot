@@ -234,6 +234,17 @@ summary{cursor:pointer}
 .agents{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:4px 24px}.agents li{display:flex;justify-content:space-between;gap:12px;padding:4px 0}.agents small{color:var(--muted);font-size:13px}.agents small.good{color:var(--good)}
 .conn{display:flex;flex-wrap:wrap;gap:8px 16px;justify-content:space-between;align-items:center}.token{padding:12px;border-radius:8px;user-select:all}
 
+/* tasks, the week, trial run */
+.todo{display:grid}.todo li{display:flex;gap:12px;padding:8px 0;align-items:flex-start}.todo li>div{flex:1;min-width:0}.todo input{margin-top:3px;flex:none}.todo .done p{color:var(--muted);text-decoration:line-through}.todo .waits>div>p{color:var(--muted)}
+.todo.wide li{border-bottom:1px solid var(--line);padding:10px 0}.todo .btn{margin-block:-6px}
+.todo .meta{display:flex;flex-wrap:wrap;column-gap:14px}
+.week-line{display:grid;gap:6px;color:var(--second)}
+.name{display:inline-flex;gap:5px;align-items:center;color:var(--ink);font-weight:500;vertical-align:bottom}
+.name:hover{color:var(--accent)}
+.plan{display:grid;gap:10px;max-height:240px;overflow-y:auto}.plan:empty{display:none}
+.plan-row{display:flex;gap:10px}.plan-row .flower{margin-top:4px}.plan-row .meta{display:flex;flex-wrap:wrap;column-gap:12px}.plan-row.held p{color:var(--muted)}
+.pair{grid-template-columns:minmax(0,1fr) auto;align-items:center}
+
 /* layers */
 dialog{border:0;padding:0;color:inherit;background:var(--surface);box-shadow:var(--shadow);border-radius:16px;margin:auto;max-width:min(480px,calc(100vw - 32px));width:100%;max-height:calc(100vh - 48px)}
 dialog.wide{max-width:min(760px,calc(100vw - 32px))}
@@ -268,7 +279,7 @@ input:not([type=checkbox],[type=range],[type=file]),select{height:44px;font-size
 .map-top .chips{margin:0;flex-wrap:nowrap;overflow-x:auto;flex:1 1 100%;scrollbar-width:none}.map-top .chip{flex:none}.map-top .ask-in{flex-basis:100%}
 .split-view{grid-template-columns:minmax(0,1fr)}.tree,.split-view>div:first-child{border-bottom:1px solid var(--line);padding-bottom:16px}.talks{max-height:240px}
 .versus{grid-template-columns:minmax(0,1fr);gap:12px}.versus>div+div{border:0;border-top:1px solid var(--line);padding:12px 0 0}
-.two{grid-template-columns:minmax(0,1fr)}.bar select{flex:1 1 30%;max-width:none}.bar{position:static}
+.two,.pair{grid-template-columns:minmax(0,1fr)}.bar select{flex:1 1 30%;max-width:none}.bar{position:static}
 .asker textarea{font-size:18px}
 .row{flex-wrap:wrap;gap:2px 12px}.row .grow{flex-basis:70%}.log .t{min-width:0;flex-basis:100%}
 .toasts{bottom:84px}}

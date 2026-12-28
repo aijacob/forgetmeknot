@@ -47,6 +47,11 @@ export function settings(cfg, env) {
 export function makeLlm(cfg, env = process.env) {
   if (!cfg?.provider) return null;
   if (typeof cfg.call === 'function') return cfg.call;
+  // "fallback" is a list of other models, tried in order when one fails.
+  if (cfg.fallback?.length) {
+    const all = [{ ...cfg, fallback: undefined }, ...cfg.fallback].map((c) => makeLlm(c, env));
+    return async (...a) => { let last; for (const f of all) { try { return await f(...a); } catch (e) { last = e; } } throw last; };
+  }
   const s = settings(cfg, env);
   return async (system, user) => {
     let text;

@@ -322,7 +322,9 @@ test('http: tokens, scopes, hosts, origins and limits', async () => {
   assert.equal((await as(admin, { path: '/v1/banks/%E0%A4%A' })).status, 400);
   assert.equal((await as(admin, { path: '/v1/verify' })).body.ok, true);
   const ui = await call(port, { path: '/' });
-  assert.match(ui.headers['content-security-policy'], /default-src 'none'; script-src 'sha256-[^']+'; style-src 'sha256-/);
+  assert.match(ui.headers['content-security-policy'], /default-src 'none'; script-src 'self'; style-src 'self'.*require-trusted-types-for 'script'; trusted-types 'none'/);
+  assert.equal((await call(port, { path: '/ui/app.js' })).status, 200);
+  for (const p of ['/ui/../server.js', '/ui/%2e%2e/server.js', '/ui/index.html', '/ui/', '/ui/nothing.js']) assert.notEqual((await call(port, { path: p })).status, 200, p);
   assert.ok(!/unsafe/.test(ui.headers['content-security-policy']));
   revokeToken(f.m.store, read.id);
   assert.equal((await as(read, { path: '/v1/banks' })).status, 401);

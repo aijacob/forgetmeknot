@@ -116,3 +116,46 @@ export async function bringSessions(memory, { home = os.homedir(), project, max 
   }
   return { ...res, banks: [...res.banks] };
 }
+
+/** Everything from a running Hindsight server. Their facts, dates, tags and entities come along; the beliefs are worked out again here. */
+export async function bringHindsight(memory, bank, url, theirs, { token, trusted = false, fetchJson } = {}) {
+  const base = new URL(url);
+  const local = ['localhost', '127.0.0.1', '[::1]'].includes(base.hostname);
+  if (base.protocol !== 'https:' && !local) throw new Error('use https for a server that is not on this machine');
+  const load = fetchJson ?? (async (u) => { const r = await fetch(u, { headers: token ? { authorization: `Bearer ${token}` } : {}, redirect: 'error', signal: AbortSignal.timeout(60_000) }); if (!r.ok) throw new Error(`the server answered ${r.status}`); return r.json(); });
+  memory.ensure(bank);
+  const res = { memories: 0, held: 0, known: 0 };
+  for (let offset = 0; offset < 1e6; offset += 200) {
+    const d = await load(new URL(`v1/default/banks/${encodeURIComponent(theirs)}/memories/list?limit=200&offset=${offset}`, base.href.endsWith('/') ? base : `${base.href}/`).href);
+    const items = d?.items ?? [];
+    for (const m of items) {
+      if (m.fact_type === 'observation' || m.state === 'invalidated' || typeof m.text !== 'string' || !m.text.trim()) continue;
+      const names = (typeof m.entities === 'string' ? m.entities.split(',') : m.entities ?? []).map((e) => (typeof e === 'string' ? e : e?.name ?? e?.canonical_name ?? '')).map((e) => e.trim()).filter(Boolean);
+      const r = await memory.retain(bank, { content: m.text.slice(0, 4000), context: m.context || undefined, timestamp: m.occurred_start ?? m.mentioned_at ?? m.date ?? undefined, tags: (m.tags ?? []).map(String).slice(0, 20), names, documentId: m.document_id ? `hindsight ${m.document_id}` : undefined, updateMode: 'append', source: trusted ? 'user' : 'repo', extract: false, type: ['world', 'experience'].includes(m.fact_type) ? m.fact_type : undefined });
+      res.memories += r.stored; res.held += r.quarantined; res.known += r.duplicates;
+    }
+    if (items.length < 200) break;
+  }
+  return res;
+}
+/** From claude-mem's own database on this machine. It is opened for reading only. */
+export async function bringClaudeMem(memory, bank, { file = path.join(os.homedir(), '.claude-mem', 'claude-mem.db'), project } = {}) {
+  const { DatabaseSync } = await import('node:sqlite');
+  if (!fs.existsSync(file)) throw new Error(`there is no database at ${file}`);
+  const db = new DatabaseSync(file, { readOnly: true });
+  const res = { memories: 0, held: 0, projects: new Set() };
+  try {
+    const cols = new Set(db.prepare('PRAGMA table_info(observations)').all().map((c) => c.name));
+    if (!cols.has('title') || !cols.has('project')) throw new Error('this version of the database is not known');
+    for (const o of db.prepare(`SELECT * FROM observations ${project ? 'WHERE project=?' : ''} ORDER BY id`).all(...(project ? [project] : []))) {
+      let facts = []; try { facts = JSON.parse(o.facts ?? '[]'); } catch { /* older rows hold plain text */ }
+      const lines = Array.isArray(facts) && facts.length ? facts.filter((f) => typeof f === 'string') : [[o.title, o.narrative ?? o.text].filter(Boolean).join(': ')];
+      if (!lines.join('').trim()) continue;
+      memory.ensure(bank, 'coding');
+      let files = []; try { files = JSON.parse(o.files_modified ?? '[]'); } catch { /* same */ }
+      const r = await memory.retain(bank, { content: lines.join('\n').slice(0, 20_000), context: o.title ?? undefined, timestamp: o.created_at_epoch ?? o.created_at, documentId: `claude-mem ${o.id}`, tags: [o.type].filter(Boolean), names: Array.isArray(files) ? files.map(String).slice(0, 12) : [], source: 'repo', extract: false });
+      res.memories += r.stored; res.held += r.quarantined; res.projects.add(o.project);
+    }
+  } finally { db.close(); }
+  return { ...res, projects: [...res.projects] };
+}

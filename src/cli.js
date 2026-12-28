@@ -23,11 +23,15 @@ Bring things in
   add <file|folder|url>...      PDF, Word, Excel, PowerPoint, EPUB, web pages, text, code. Images and sound with a model
   sync <folder> [--watch] [--pages]   keep a notes folder or Obsidian vault in step
   bring <file>                  an export from ChatGPT, Claude or another memory tool
+  bring hindsight <url> <bank>  everything from a Hindsight server      bring claude-mem
   bring sessions                past sessions of coding agents on this machine
   learn [--max 300]             read project docs, code and git history again
   docs | docs show <id> | docs tag <id> --tag <t> | docs delete <id>
 
 Look after it
+  tasks | task add <text> | task done <id>   work that outlives a session
+  recap [--days 7]              what was decided, fixed and changed lately
+  retire <id> [--reason] | restore <id> | retired   set aside without deleting
   review                        what is held back, disputed, fading or out of date
   edit <id> <text> | pin <id> | unpin <id> | confirm <id> | accept <id>
   join <name> <other>...        treat several spellings as one name
@@ -36,12 +40,13 @@ Look after it
 
 Pages and conversations
   pages | page <name> | page set <name> --question <q> [--trigger read|hourly|daily|manual]
-  page move <name> --name <new> | page history <name> | page delete <name> | page export <folder> | refresh
+  page move <name> --name <new> | page history <name> | page delete <name> | page export <folder> [--names] | refresh
   sessions | session <id> | session search <words> | session delete <id>
 
 Banks and sharing
-  banks | bank | bank create <name> [--template coding|personal|support] | bank set | bank clone <new> | bank delete
+  banks | bank | bank create <name> [--template coding|personal|support] | bank set | bank clone <new> | bank rename <new> | bank delete
   export <file> | import <file>    encrypted with a passphrase you type
+  backup <file> | restore-backup <file>   every bank in one encrypted file
   share <file>                  two-way sync through one encrypted file in a shared folder
 
 Connections (all optional)
@@ -62,7 +67,7 @@ const { values: o, positionals: [cmd, ...args] } = (() => {
     return parseArgs({ allowPositionals: true, options: {
       bank: opt('string'), json: opt('boolean'), help: opt('boolean'), version: opt('boolean'), tag: opt('string', true), source: opt('string'), context: opt('string'), at: opt('string'), document: opt('string'), entity: opt('string'), before: opt('string'), since: opt('string'), until: opt('string'),
       all: opt('boolean'), yes: opt('boolean'), external: opt('boolean'), trace: opt('boolean'), 'max-tokens': opt('string'), type: opt('string'), max: opt('string'), template: opt('string'), mission: opt('string'), directive: opt('string', true), skepticism: opt('string'), literalism: opt('string'), empathy: opt('string'), 'keep-days': opt('string'), off: opt('string', true), block: opt('boolean'), redact: opt('boolean'),
-      question: opt('string'), text: opt('string'), refresh: opt('boolean'), plaintext: opt('boolean'), trusted: opt('boolean'), name: opt('string'), 'base-url': opt('string'), 'key-env': opt('string'), 'secret-env': opt('string'), 'read-only': opt('boolean'), port: opt('string'), host: opt('string'), 'public-host': opt('string'), 'tls-cert': opt('string'), 'tls-key': opt('string'), access: opt('string'), days: opt('string'), remove: opt('boolean'), reembed: opt('boolean'), 'no-learn': opt('boolean'), 'as-of': opt('string'), print: opt('boolean'), watch: opt('boolean'), pages: opt('boolean'), sees: opt('boolean'), trigger: opt('string'), tools: opt('string'), also: opt('string', true), memories: opt('boolean'), force: opt('boolean'), 'session-days': opt('string'),
+      question: opt('string'), text: opt('string'), refresh: opt('boolean'), plaintext: opt('boolean'), trusted: opt('boolean'), name: opt('string'), 'base-url': opt('string'), 'key-env': opt('string'), 'secret-env': opt('string'), 'read-only': opt('boolean'), port: opt('string'), host: opt('string'), 'public-host': opt('string'), 'tls-cert': opt('string'), 'tls-key': opt('string'), access: opt('string'), days: opt('string'), remove: opt('boolean'), reembed: opt('boolean'), 'no-learn': opt('boolean'), 'as-of': opt('string'), print: opt('boolean'), watch: opt('boolean'), pages: opt('boolean'), sees: opt('boolean'), trigger: opt('string'), tools: opt('string'), also: opt('string', true), memories: opt('boolean'), force: opt('boolean'), reason: opt('string'), names: opt('boolean'), 'dry-run': opt('boolean'), whole: opt('boolean'), needs: opt('string', true), note: opt('string'), weight: opt('string'), 'session-days': opt('string'),
     } });
   } catch (e) { console.error(e.message); process.exit(2); }
 })();
@@ -115,7 +120,8 @@ async function main() {
     case 'remember': {
       const piped = args[0] === '-';
       const content = piped ? await stdin() : args.join(' ');
-      const r = await m.retain(bank, { content, source: piped && !o.source ? 'external' : source, context: o.context, tags: o.tag, timestamp: o.at, documentId: o.document, type: o.type });
+      const r = await m.retain(bank, { content, source: piped && !o.source ? 'external' : source, context: o.context, tags: o.tag, timestamp: o.at, documentId: o.document, type: o.type, dryRun: o['dry-run'], ...(o.whole ? { keep: 'whole' } : {}) });
+      if (r.dryRun) return out(r, `Would save ${r.stored}. Nothing was written.\n${r.memories.map((x) => `  ${x.held ? 'held back' : 'keep'}  ${x.text}${x.tags.length ? `  [${x.tags.join(', ')}]` : ''}`).join('\n')}`);
       const red = Object.keys(r.redacted);
       return out(r, [`Saved ${r.stored}${r.duplicates ? `, ${r.duplicates} already known` : ''}.`, red.length && `Removed before saving: ${red.join(', ')}.`, r.quarantined && `Held back ${r.quarantined} that read like orders to an agent.`, piped && !o.source && 'Piped text is marked as outside text. Use --source to change that.'].filter(Boolean).join(' '));
     }
@@ -131,7 +137,7 @@ async function main() {
       if (sub === 'move') return out(m.movePage(bank, rest.join(' '), o.name));
       if (sub === 'history') { const h = m.pageHistory(bank, rest.join(' ')); return out(h, h.map((x) => `--- ${x.at}\n${x.text}`).join('\n\n') || 'No earlier versions.'); }
       if (sub === 'delete') return out({ deleted: m.deletePage(bank, rest.join(' ')) });
-      if (sub === 'export') { const f = await m.exportPages(bank, rest[0] ?? 'memory-pages'); return out(f, `Wrote ${f.length} files. They are not encrypted.`); }
+      if (sub === 'export') { const f = await m.exportPages(bank, rest[0] ?? 'memory-pages', { names: o.names }); return out(f, `Wrote ${f.length} files. They are not encrypted.`); }
       const p = await m.getPage(bank, args.join(' '), { refresh: o.refresh });
       return out(p, `# ${p.name}\n\n${p.text || 'Nothing yet.'}`);
     }
@@ -167,6 +173,8 @@ async function main() {
       const b = await import('./bring.js');
       if (args[0] === 'sessions') { const r = await b.bringSessions(m, { project: o.all ? undefined : bank, max: +(o.max ?? 200) }); return out(r, `${r.sessions} sessions read, ${r.memories} memories kept.${o.all ? ` Banks: ${r.banks.join(', ')}` : ' Add --all for every project on this machine.'}`); }
       if (o.trusted) needPerson('vouching for a file');
+      if (args[0] === 'hindsight') { const r = await b.bringHindsight(m, bank, args[1], args[2], { token: o['key-env'] ? process.env[o['key-env']] : undefined, trusted: o.trusted }); return out(r, `${r.memories} memories brought over${r.held ? `, ${r.held} held back` : ''}.`); }
+      if (args[0] === 'claude-mem') { const r = await b.bringClaudeMem(m, bank, { file: args[1], project: o.name }); return out(r, `${r.memories} memories brought over from ${r.projects.join(', ') || 'no project'}.`); }
       const r = await b.bringIn(m, bank, fs.readFileSync(args[0], 'utf8'), { trusted: o.trusted });
       return out(r, `${r.chats} conversations and ${r.memories} memories brought in${r.held ? `, ${r.held} held back` : ''}.`);
     }
@@ -176,6 +184,25 @@ async function main() {
     case 'profile': { const r = await m.profile(bank); return out(r, `Lasting\n${table(r.lasting, '  nothing yet')}\n\nRecent\n${table(r.recent, '  nothing yet')}`); }
     case 'tags': { const r = m.tags(bank, { q: args[0] }); return out(r, r.map((t) => `${String(t.count).padStart(4)}  ${t.tag}`).join('\n') || 'No tags.'); }
     case 'review': { const r = m.review(bank); return out(r, r.items.map((x) => `${x.why.padEnd(13)} ${row(x)}${x.other ? `\n${' '.repeat(14)}${x.other.source} says: ${x.other.text}  (knot accept ${x.id} | knot confirm ${x.id})` : ''}${x.files ? `\n${' '.repeat(14)}gone: ${x.files.join(', ')}` : ''}`).join('\n') || 'Nothing needs you.'); }
+    case 'retire': return out(m.retire(bank, args, { reason: o.reason }), 'Set aside. Bring it back with: knot restore <id>');
+    case 'restore': needPerson('bringing a memory back'); return out(m.restore(bank, args));
+    case 'retired': { const r = m.retired(bank); return out(r, r.map((x) => `${row(x)}${x.reason ? `\n              because: ${x.reason}` : ''}`).join('\n') || 'Nothing is set aside.'); }
+    case 'tasks': { const r = m.tasks(bank, { all: o.all }); return out(r, r.map((t) => `${t.id}  ${t.state.padEnd(5)} ${t.text}${t.waitsFor.length ? `  (waits for ${t.waitsFor.join(', ')})` : ''}${t.note ? `\n               ${t.note}` : ''}`).join('\n') || 'No open tasks.'); }
+    case 'task': {
+      const [sub, ...rest] = args;
+      const s = person ? 'user' : 'agent';
+      if (sub === 'add') return out(m.setTask(bank, { text: rest.join(' '), needs: o.needs, note: o.note, weight: o.weight }, { source: s }), 'Added.');
+      if (['done', 'doing', 'open'].includes(sub)) return out(m.setTask(bank, { id: rest[0], state: sub, note: o.note }, { source: s }), 'Changed.');
+      if (sub === 'delete') return out(m.dropTask(bank, rest[0]));
+      throw new Error('use: knot task add <text> | done <id> | doing <id> | open <id> | delete <id>');
+    }
+    case 'recap': {
+      const r = m.recap(bank, { days: +(o.days ?? 7) });
+      const part = (t, l) => (l.length ? `\n${t}\n${l.map((x) => `  ${x.text ?? x}${x.was ? `\n    was: ${x.was}` : ''}`).join('\n')}\n` : '');
+      return out(r, `${r.from} to ${r.to}: ${r.learned} new memories, ${r.conversations} conversations\n${part('Decided', r.decisions)}${part('Fixed or broken', r.fixes)}${part('How we work', r.rules)}${part('Changed', r.changed)}${part('Done', r.done)}${part('Notes that helped', r.helped)}${r.newNames.length ? `\nNew names: ${r.newNames.map((n) => n.name).join(', ')}` : ''}`);
+    }
+    case 'backup': { if (!args[0]) throw new Error('say which file to write'); const r = m.backup(args[0], await passphrase(true)); return out(r, `Wrote ${r.banks} banks and ${r.memories} records to ${r.file}, encrypted.`); }
+    case 'restore-backup': { needPerson('restoring a backup'); const r = m.restoreBackup(args[0], await passphrase()); return out(r, `Restored: ${r.restored.join(', ') || 'none'}${r.skipped.length ? `. Already here, left alone: ${r.skipped.join(', ')}` : ''}`); }
     case 'edit': return out(m.edit(bank, args[0], args.slice(1).join(' '), { source }), 'Changed. The old wording is kept in its history.');
     case 'pin': case 'unpin': needPerson('pinning'); return out(m.pin(bank, args[0], cmd === 'pin'), cmd === 'pin' ? 'Pinned.' : 'Unpinned.');
     case 'confirm': needPerson('confirming'); return out(m.confirm(bank, args[0]), 'Confirmed.');
@@ -211,6 +238,7 @@ async function main() {
       const d = { mission: o.mission, directives: o.directive, retentionDays: o['keep-days'] !== undefined ? +o['keep-days'] : undefined, sessionDays: o['session-days'] !== undefined ? (o['session-days'] === 'forever' ? null : +o['session-days']) : undefined, disposition: Object.fromEntries(['skepticism', 'literalism', 'empathy'].filter((k) => o[k]).map((k) => [k, +o[k]])), defense: o.off || o.block || o.redact ? { ...(o.off ? { off: o.off.flatMap((x) => x.split(',')).filter(Boolean) } : {}), ...(o.block ? { mode: 'block' } : o.redact ? { mode: 'redact' } : {}) } : undefined };
       if (args[0] === 'create') return out(m.createBank(args[1], { template: o.template, ...d }));
       if (args[0] === 'set') { if (d.defense || d.directives) needPerson('changing defense or directives'); return out(m.updateBank(bank, d)); }
+      if (args[0] === 'rename') return out(m.renameBank(bank, args[1]));
       if (args[0] === 'clone') return out(await m.cloneBank(bank, args[1]));
       if (args[0] === 'delete') { await confirm(`Delete the bank "${args[1] ?? bank}" and its key?`); return out({ deleted: m.deleteBank(args[1] ?? bank) }); }
       return out(m.publicBank(m.need(bank).bank));

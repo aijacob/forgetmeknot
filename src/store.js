@@ -160,6 +160,17 @@ export class Store {
     });
   }
 
+  renameBank(name, next) {
+    return this.tx(() => {
+      const row = this.bankRow(name);
+      if (!row) throw Object.assign(new Error(`no bank named "${name}"`), { status: 404 });
+      if (this.bankRow(next)) throw Object.assign(new Error(`bank "${next}" already exists`), { status: 409 });
+      const { id, version, ...body } = this.decodeBank(row);
+      this.db.prepare('UPDATE banks SET name_tag=?, body=?, version=version+1 WHERE id=?').run(this.nameTag(next), seal(this.bankKey(row), JSON.stringify({ ...body, name: next }), `bank:${id}`), id);
+      this.audit('bank.rename', { bank: id });
+      return this.getBank(next);
+    });
+  }
   listBanks() { return this.db.prepare('SELECT * FROM banks').all().map((r) => this.decodeBank(r)); }
 
   // Dropping the wrapped key makes any leftover copy of the rows unreadable, on top of secure_delete.
@@ -243,6 +254,8 @@ export class Store {
     const row = this.bankRow(bank);
     if (row) this.db.prepare('INSERT INTO side VALUES(?,?,?) ON CONFLICT(bank,k) DO UPDATE SET body=excluded.body').run(row.id, k, seal(this.bankKey(row), JSON.stringify(v), `side:${row.id}:${k}`));
   }
+
+  trimSide(bank, start, keep) { const row = this.bankRow(bank); if (row) this.db.prepare('DELETE FROM side WHERE bank=? AND k IN (SELECT k FROM side WHERE bank=? AND k >= ? AND k < ?  ORDER BY k LIMIT -1 OFFSET ?)').run(row.id, row.id, start, `${start}\uffff`, keep); }
 
   // ---- sessions: whole conversations, kept apart from memories ----
   sessionId(bankRow, name) { return hmac(this.bankKey(bankRow), `session:${name}`).slice(0, 32); }

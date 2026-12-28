@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { execFileSync } from 'node:child_process';
+import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 import { randomId } from './crypto.js';
 
 const MAX_FILE = 200 << 20, MAX_PART = 60 << 20, MAX_TOTAL = 120 << 20, MAX_TEXT = 10_000_000;
@@ -87,12 +88,36 @@ function xlsx(b) {
   });
   return out.join('\n');
 }
+const VOID = new Set('area base br col embed hr img input link meta source track wbr'.split(' '));
+const DROP = new Set('script style noscript svg template iframe head title object select textarea button canvas'.split(' '));
+const BREAK = new Set('p div section article table ul ol dl dt dd blockquote pre figure header footer main aside nav form tr'.split(' '));
+// Text hidden from people is the usual place to hide orders for an agent.
+const HIDDEN = /\shidden(?=[\s=>]|$)|\saria-hidden\s*=\s*["']?true|\sstyle\s*=\s*(?:"[^"]*|'[^']*)(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0(?![.\d]*[1-9])|opacity\s*:\s*0(?![.\d]*[1-9]))/i;
+/** The text a person would see. Reads the page once from start to end, so its size is the only thing that costs time. */
 export function html(x) {
-  return unescapeXml(x.replace(/<!--[\s\S]*?-->/g, '').replace(/<(script|style|noscript|svg|template|iframe|head)\b[\s\S]*?<\/\1\s*>/gi, ' ')
-    // Text hidden from people is the usual place to hide orders for an agent.
-    .replace(/<(\w+)\b[^>]*(?:\shidden(?=[\s>=])|aria-hidden="true"|style="[^"]*(?:display\s*:\s*none|visibility\s*:\s*hidden|font-size\s*:\s*0|opacity\s*:\s*0(?![.\d]))[^"]*")[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
-    .replace(/<h([1-6])\b[^>]*>/gi, (_, n) => `\n\n${'#'.repeat(+n)} `).replace(/<li\b[^>]*>/gi, '\n- ').replace(/<\/(?:p|div|h[1-6]|li|tr|section|article|table|ul|ol)>|<br\s*\/?>/gi, '\n').replace(/<\/t[dh]>/gi, ' | ').replace(/<[^>]{0,5000}>/g, ''))
-    .replace(/[ \t]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+  const out = [];
+  let i = 0, skip = null, depth = 0;
+  while (i < x.length) {
+    const lt = x.indexOf('<', i);
+    if (!skip) out.push(x.slice(i, lt < 0 ? undefined : lt));
+    if (lt < 0) break;
+    if (x.startsWith('<!--', lt)) { const e = x.indexOf('-->', lt + 4); if (e < 0) break; i = e + 3; continue; }
+    const m = /^<(\/?)([a-z][a-z0-9-]{0,30})(?=[\s/>])/i.exec(x.slice(lt, lt + 40));
+    if (!m) { if (x[lt + 1] === '!' || x[lt + 1] === '?') { const e = x.indexOf('>', lt); if (e < 0) break; i = e + 1; continue; } if (!skip) out.push('<'); i = lt + 1; continue; }
+    // the end of the tag, minding quotes
+    let e = lt + m[0].length, q = '';
+    for (; e < x.length; e++) { const c = x[e]; if (q) { if (c === q) q = ''; } else if (c === '"' || c === "'") q = c; else if (c === '>') break; }
+    const name = m[2].toLowerCase(), close = m[1] === '/', attrs = close ? '' : x.slice(lt + m[0].length, Math.min(e, lt + 4000));
+    i = e + 1;
+    if (skip) { if (name === skip && !VOID.has(name)) { depth += close ? -1 : x[e - 1] === '/' ? 0 : 1; if (depth <= 0) skip = null; } continue; }
+    if (!close && !VOID.has(name) && x[e - 1] !== '/' && (DROP.has(name) || HIDDEN.test(attrs))) { skip = name; depth = 1; if (name === 'script' || name === 'style') { const end = x.slice(i).search(name === 'script' ? /<\/script/i : /<\/style/i); if (end < 0) break; i += end; } continue; }
+    if (/^h[1-6]$/.test(name)) out.push(close ? '\n' : `\n\n${'#'.repeat(+name[1])} `);
+    else if (name === 'li') out.push(close ? '' : '\n- ');
+    else if (name === 'br') out.push('\n');
+    else if (name === 'td' || name === 'th') out.push(close ? ' | ' : '');
+    else if (BREAK.has(name)) out.push('\n');
+  }
+  return unescapeXml(out.join('')).replace(/[ \t\u00a0]+/g, ' ').replace(/ ?\n ?/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 function epub(b) {
   const z = unzip(b);
@@ -253,3 +278,18 @@ export async function readFileText(file, { see, hear, data } = {}) {
   if (b.subarray(0, 8000).includes(0)) throw new Error(`${title} is not a kind of file this can read`);
   return one(b.toString('utf8'));
 }
+
+/** The same, in a separate thread that is stopped when a file takes too long or too much memory. */
+export function readApart(file, { see, hear, data } = {}) {
+  const ext = path.extname(file).toLowerCase();
+  if (IMAGE.includes(ext) || AUDIO.includes(ext) || VIDEO.includes(ext)) return readFileText(file, { see, hear, data });
+  return new Promise((resolve, reject) => {
+    const w = new Worker(new URL(import.meta.url), { workerData: { knot: true, file, data }, resourceLimits: { maxOldGenerationSizeMb: 1024 }, env: {}, stdout: true, stderr: true });
+    const stop = setTimeout(() => { w.terminate(); reject(new Error('this file took too long to read')); }, 45_000);
+    const end = (f) => (x) => { clearTimeout(stop); f(x); };
+    w.once('message', end((m) => (m.error ? reject(Object.assign(new Error(m.error), m.code ? { code: m.code } : {})) : resolve(m.parts))));
+    w.once('error', end((e) => reject(new Error(e.code === 'ERR_WORKER_OUT_OF_MEMORY' ? 'this file needs too much memory to read' : 'this file could not be read'))));
+    w.once('exit', end(() => reject(new Error('this file could not be read'))));
+  });
+}
+if (!isMainThread && workerData?.knot) readFileText(workerData.file, { data: workerData.data && Buffer.from(workerData.data) }).then((parts) => parentPort.postMessage({ parts }), (e) => parentPort.postMessage({ error: e.message, code: e.code }));

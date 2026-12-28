@@ -3,7 +3,7 @@ import { act, add, api, ask, btn, count, dialog, field, flower, get, h, icon, ke
 import { compose, inspectMemory, inspectName, memoryRow, VIEWS } from './views.js';
 
 const app = $('#app');
-const NAV = [['home', 'Home', 'home'], ['map', 'Map', 'map'], ['memories', 'Memories', 'notes'], ['ask', 'Ask', 'ask'], ['pages', 'Pages', 'pages'], ['documents', 'Documents', 'docs'], ['conversations', 'Conversations', 'talks'], ['review', 'Review', 'review', true], ['activity', 'Activity', 'log', true], ['settings', 'Settings', 'gear', true]];
+const NAV = [['home', 'Home', 'home'], ['map', 'Map', 'map'], ['memories', 'Memories', 'notes'], ['ask', 'Ask', 'ask'], ['pages', 'Pages', 'pages'], ['documents', 'Documents', 'docs'], ['conversations', 'Conversations', 'talks'], ['tasks', 'Tasks', 'check'], ['review', 'Review', 'review', true], ['activity', 'Activity', 'log', true], ['settings', 'Settings', 'gear', true]];
 
 try { const t = localStorage.getItem('fmk-theme'); if (t) document.documentElement.dataset.theme = t; } catch { /* storage can be off */ }
 
@@ -44,8 +44,8 @@ function shell() {
       h('a.brand', { href: '#/home' }, h('img', { src: '/ui/icon.svg', alt: '', width: 26, height: 26 }), h('span', null, 'forgetmeknot')),
       h('button.bank', { type: 'button', 'aria-haspopup': 'menu', 'aria-expanded': 'false', onclick: (e) => pickBank(e.currentTarget) }, h('span', null, S.bank), icon('down', 15)),
       h('button.find', { type: 'button', onclick: palette }, icon('search', 15), h('span', null, 'Search'), h('kbd', null, /Mac|iP/.test(navigator.platform) ? '⌘K' : 'Ctrl K')),
-      h('div.nav-list', null, NAV.slice(0, 7).map(link)),
-      h('div.nav-list.low', null, NAV.slice(7).map(link))),
+      h('div.nav-list', null, NAV.slice(0, 8).map(link)),
+      h('div.nav-list.low', null, NAV.slice(8).map(link))),
     main, side,
     h('nav.tabs', { 'aria-label': 'Main' }, [NAV[0], NAV[2], NAV[3], NAV[1]].map(([id, label, ic]) => h('a', { href: `#/${id}`, 'data-id': id }, icon(ic, 21), h('span', null, label))), h('button', { type: 'button', 'aria-haspopup': 'menu', onclick: (e) => menu(e.currentTarget, [...NAV.slice(4).filter((n) => !n[3] || S.admin).map(([id, label, ic]) => ({ label, icon: ic, run: () => go(id) })), '-', { label: `Bank: ${S.bank}`, icon: 'bank', run: () => pickBank($('.tabs button')) }]) }, icon('more', 21), h('span', null, 'More'))));
 }
@@ -75,7 +75,7 @@ function palette() {
   const update = async () => {
     const q = input.value.trim(), mine = ++run, f = q.toLowerCase();
     const places = NAV.filter((n) => (!n[3] || S.admin) && (!f || n[1].toLowerCase().includes(f))).map(([id, label, ic]) => ({ label, icon: ic, run: () => go(id) }));
-    const doing = [{ label: 'Add a memory', icon: 'plus', run: compose }, { label: 'Add documents', icon: 'upload', run: () => go('documents') }, S.admin && { label: 'New bank', icon: 'bank', run: newBank }, ...S.banks.filter((b) => b.name !== S.bank).map((b) => ({ label: `Go to ${b.name}`, icon: 'bank', run: () => { S.bank = b.name; keep('fmk-bank', b.name, true); shell(); go('home'); } }))].filter((x) => x && (!f || x.label.toLowerCase().includes(f)));
+    const doing = [{ label: 'Add a memory', icon: 'plus', run: compose }, { label: 'Add a task', icon: 'check', run: () => go('tasks') }, { label: 'Add documents', icon: 'upload', run: () => go('documents') }, S.admin && { label: 'New bank', icon: 'bank', run: newBank }, ...S.banks.filter((b) => b.name !== S.bank).map((b) => ({ label: `Go to ${b.name}`, icon: 'bank', run: () => { S.bank = b.name; keep('fmk-bank', b.name, true); shell(); go('home'); } }))].filter((x) => x && (!f || x.label.toLowerCase().includes(f)));
     if (!q) return show([['Go to', places], ['Do', doing]]);
     const asking = { label: `Ask: ${q}`, icon: 'ask', run: () => go(`ask/${encodeURIComponent(q)}`) };
     if (!out.children.length) show([['Do', [asking]], ['Go to', places]]);

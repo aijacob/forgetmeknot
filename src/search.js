@@ -19,7 +19,7 @@ export class Index {
     this.ents = new Map();
     this.byDoc = new Map();
     for (const r of records) {
-      if (!r.text || r.state === 'quarantined' || r.kind === 'page') continue;
+      if (!r.text || (r.state && r.state !== 'active') || r.kind === 'page') continue;
       const d = { r, terms: termsOf(r), len: 0 };
       this.pos.set(r.id, this.docs.length);
       this.docs.push(d);
@@ -90,7 +90,7 @@ const overlap = (r, spans, slack = 0) => {
  * Runs the searches side by side, merges them by rank, reranks the best and trims to a token budget.
  * keep(record) decides what the caller may see and is applied before anything is scored.
  */
-export function search(index, query, { keep = () => true, now = Date.now(), pool = 120, maxTokens = 2048, limit = 50, queryVec = null, vecs = null, trace = false, off = [], minScore = 0, net = null } = {}) {
+export function search(index, query, { keep = () => true, now = Date.now(), pool = 120, maxTokens = 2048, limit = 50, queryVec = null, vecs = null, trace = false, off = [], minScore = 0, net = null, dedup = false } = {}) {
   off ??= [];
   const n = index.docs.length;
   if (!n) return { hits: [], tokens: 0, considered: 0 };
@@ -169,7 +169,7 @@ export function search(index, query, { keep = () => true, now = Date.now(), pool
     const score = 0.45 * (f / fmax) + 0.35 * ((bm.get(i) || 0) / best) + 0.3 * (cover / idfSum) + 0.15 * phrase + 0.1 * names + COS * ((cos.get(i) || 0) / cmax)
       + (spans.length && overlap(d.r, spans) ? 0.2 : 0) + 0.04 * Math.exp(-age / 90) + 0.02 * (d.r.trust ?? 0)
       + (d.r.kind === 'observation' ? 0.05 + 0.02 * Math.min(5, d.r.proof || 0) : 0) + (d.r.kind === 'knowledge' ? 0.05 : 0) - (d.r.supersededBy ? 0.25 : 0);
-    return { r: d.r, score, i };
+    return { r: d.r, score, i, cover: cover / idfSum, cos: cos.get(i) || 0 };
   }).sort((a, b) => b.score - a.score || (a.r.id < b.r.id ? -1 : 1));
 
   // The network reads the question with each of the best candidates and nudges the order.
@@ -185,6 +185,7 @@ export function search(index, query, { keep = () => true, now = Date.now(), pool
   const hits = [];
   const seen = new Set();
   const covered = new Set();
+  const kept = [];
   let tokens = 0;
   for (const h of rows) {
     if (hits.length >= limit) break;
@@ -194,10 +195,16 @@ export function search(index, query, { keep = () => true, now = Date.now(), pool
     if (seen.has(key)) continue;
     const cost = tokenCount(h.r.text) + 12;
     if (tokens + cost > maxTokens) { if (hits.length) continue; break; }
+    // Two wordings of the same thing: keep the better one
+    const v = dedup && vecs?.get(h.r.id);
+    if (v) { if (kept.some((o) => { let dot = 0; for (let k = 0; k < v.length; k++) dot += v[k] * o[k]; return dot > 0.96; })) continue; kept.push(v); }
     seen.add(key);
     tokens += cost;
     if (h.r.kind === 'observation') for (const s of h.r.sources) covered.add(s);
     hits.push({ record: h.r, score: Math.round(h.score * 1000) / 1000, ...(trace ? { why: { ...why.get(h.i), ...(h.read ? { network: h.read } : {}) } } : {}) });
   }
-  return { hits, tokens, considered: fused.size, ...(trace ? { trace: { terms: Object.fromEntries(weights), dates: spans.map((s) => s.text), entities: [...qEnts], counts: Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, v.length])) } } : {}) };
+  // Is there really something here, or only the least bad of what is stored?
+  const lead = rows[0];
+  const fit = !lead ? 'none' : lead.cover >= 0.6 || lead.cos >= 0.55 || lead.fit > 0.5 ? 'strong' : lead.cover >= 0.3 || lead.cos >= 0.35 ? 'partial' : 'weak';
+  return { hits, tokens, fit, considered: fused.size, ...(trace ? { trace: { terms: Object.fromEntries(weights), dates: spans.map((s) => s.text), entities: [...qEnts], counts: Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, v.length])) } } : {}) };
 }

@@ -41,19 +41,19 @@ const q = (u, keys) => Object.fromEntries(keys.filter((k) => u.searchParams.has(
 // [method, path, access, handler, summary]. {bank} is checked against the token before the handler runs.
 const ROUTES = [
   ['GET', '/v1/banks', 'read', (m, { can }) => m.listBanks().filter((b) => can(b.name)), 'List banks'],
-  ['POST', '/v1/banks', 'admin', (m, { body }) => m.createBank(body.name, pick(body, ['template', 'mission', 'directives', 'disposition', 'retentionDays', 'defense', 'names', 'types', 'sessionDays'])), 'Create a bank'],
+  ['POST', '/v1/banks', 'admin', (m, { body }) => m.createBank(body.name, pick(body, ['template', 'mission', 'directives', 'disposition', 'retentionDays', 'defense', 'names', 'types', 'sort', 'sessionDays'])), 'Create a bank'],
   ['GET', '/v1/banks/{bank}', 'read', (m, { bank }) => ({ ...m.publicBank(m.need(bank).bank), version: m.need(bank).version, stats: m.stats(bank) }), 'Show a bank'],
-  ['PATCH', '/v1/banks/{bank}', 'admin', (m, { bank, body }) => m.updateBank(bank, pick(body, ['mission', 'directives', 'disposition', 'retentionDays', 'defense', 'names', 'types', 'sessionDays'])), 'Change a bank'],
+  ['PATCH', '/v1/banks/{bank}', 'admin', (m, { bank, body }) => m.updateBank(bank, pick(body, ['mission', 'directives', 'disposition', 'retentionDays', 'defense', 'names', 'types', 'sort', 'sessionDays'])), 'Change a bank'],
   ['DELETE', '/v1/banks/{bank}', 'admin', (m, { bank }) => ({ deleted: m.deleteBank(bank) }), 'Delete a bank and its key'],
   ['POST', '/v1/banks/{bank}/retain', 'write', async (m, { bank, body, cap }) => {
     m.need(bank);
     const items = Array.isArray(body.items) ? body.items : [body];
     if (items.length > 500) throw fail(413, 'at most 500 items');
     const out = [];
-    for (const i of items) out.push(await m.retain(bank, { ...pick(i, ['content', 'context', 'timestamp', 'tags', 'metadata', 'documentId', 'updateMode', 'type']), source: cap(i.source) }));
+    for (const i of items) out.push(await m.retain(bank, { ...pick(i, ['content', 'context', 'timestamp', 'tags', 'metadata', 'documentId', 'updateMode', 'type', 'names', 'keep', 'dryRun']), source: cap(i.source) }));
     return Array.isArray(body.items) ? { results: out } : out[0];
   }, 'Store memories'],
-  ['POST', '/v1/banks/{bank}/recall', 'read', (m, { bank, body }) => m.recall(bank, body.query, pick(body, ['types', 'tags', 'tagsMatch', 'since', 'until', 'maxTokens', 'limit', 'budget', 'minTrust', 'includeExternal', 'trace', 'tagGroups', 'asOf', 'minScore', 'include', 'deep'])), 'Search memories'],
+  ['POST', '/v1/banks/{bank}/recall', 'read', (m, { bank, body }) => m.recall(bank, body.query, pick(body, ['types', 'tags', 'tagsMatch', 'since', 'until', 'maxTokens', 'limit', 'budget', 'minTrust', 'includeExternal', 'trace', 'tagGroups', 'asOf', 'minScore', 'include', 'deep', 'dedup', 'includeUntagged'])), 'Search memories'],
   ['POST', '/v1/banks/{bank}/reflect', 'read', (m, { bank, body }) => m.reflect(bank, body.query, pick(body, ['maxTokens', 'minTrust', 'tags', 'schema', 'includeExternal'])), 'Answer from memories'],
   ['GET', '/v1/banks/{bank}/memories', 'read', (m, { bank, url }) => { const p = q(url, ['type', 'tag', 'q', 'offset', 'limit', 'folded', 'source']); return m.list(bank, { ...p, folded: p.folded === '1', offset: Math.max(0, parseInt(p.offset) || 0), limit: Math.max(1, parseInt(p.limit) || 50) }); }, 'Browse memories'],
   ['GET', '/v1/banks/{bank}/memories/{id}', 'read', (m, { bank, id }) => m.get(bank, id), 'Show a memory with its evidence'],
@@ -79,6 +79,18 @@ const ROUTES = [
   ['PATCH', '/v1/banks/{bank}/memories/{id}', 'write', (m, { bank, id, body, cap }) => { let r; if (body.text !== undefined) r = m.edit(bank, id, body.text, { source: cap() }); if (body.pinned !== undefined) { if (cap() !== 'user') throw fail(403, 'only an admin token can pin'); r = m.pin(bank, id, !!body.pinned); } return r ?? m.get(bank, id); }, 'Correct or pin a memory'],
   ['POST', '/v1/banks/{bank}/memories/{id}/confirm', 'admin', (m, { bank, id }) => m.confirm(bank, id), 'Say a memory is still right'],
   ['POST', '/v1/banks/{bank}/memories/{id}/accept', 'admin', (m, { bank, id }) => m.accept(bank, id), 'Take the other side of a disagreement'],
+  ['POST', '/v1/banks/{bank}/retire', 'admin', (m, { bank, body }) => { if (!Array.isArray(body.ids)) throw fail(400, 'ids is required'); return m.retire(bank, body.ids, { reason: body.reason }); }, 'Set memories aside'],
+  ['POST', '/v1/banks/{bank}/restore', 'admin', (m, { bank, body }) => { if (!Array.isArray(body.ids)) throw fail(400, 'ids is required'); return m.restore(bank, body.ids); }, 'Bring memories back'],
+  ['GET', '/v1/banks/{bank}/retired', 'admin', (m, { bank }) => m.retired(bank), 'List memories set aside'],
+  ['GET', '/v1/banks/{bank}/recap', 'read', (m, { bank, url }) => m.recap(bank, { days: int(url.searchParams.get('days'), 7), until: url.searchParams.get('until') ?? undefined }), 'What happened lately'],
+  ['GET', '/v1/banks/{bank}/tasks', 'read', (m, { bank, url }) => m.tasks(bank, { all: url.searchParams.get('all') === '1' }), 'List tasks'],
+  ['POST', '/v1/banks/{bank}/tasks', 'write', (m, { bank, body, cap }) => { m.need(bank); return m.setTask(bank, pick(body, ['id', 'text', 'state', 'needs', 'note', 'weight']), { source: cap() }); }, 'Add or change a task'],
+  ['DELETE', '/v1/banks/{bank}/tasks/{id}', 'admin', (m, { bank, id }) => m.dropTask(bank, id), 'Delete a task'],
+  ['GET', '/v1/banks/{bank}/lookalikes', 'admin', (m, { bank }) => m.lookalikes(bank), 'Names that may be one'],
+  ['POST', '/v1/banks/{bank}/names/apart', 'admin', (m, { bank, body }) => m.notSame(bank, String(body.a ?? ''), String(body.b ?? '')), 'Say two names are not the same'],
+  ['POST', '/v1/banks/{bank}/resort', 'admin', (m, { bank, job }) => job('sort memories', bank, async () => m.resort(bank)), 'Apply your categories to what is stored'],
+  ['POST', '/v1/banks/{bank}/rename', 'admin', (m, { bank, body }) => m.renameBank(bank, body.to), 'Rename a bank'],
+  ['GET', '/v1/model-calls', 'admin', (m) => [...(m.calls ?? [])].reverse(), 'Calls to models since the server started, without their text'],
   ['POST', '/v1/banks/{bank}/clear', 'admin', (m, { bank, body }) => m.clear(bank, pick(body, ['type'])), 'Forget everything, or one type'],
   ['GET', '/v1/banks/{bank}/tags', 'read', (m, { bank, url }) => m.tags(bank, { q: url.searchParams.get('q') ?? undefined }), 'List tags'],
   ['GET', '/v1/banks/{bank}/documents', 'read', (m, { bank }) => m.sources(bank), 'List what memories came from'],
@@ -270,10 +282,15 @@ export function createServer(memory, { host = '127.0.0.1', port = 7433, publicHo
       for (const [k, v] of Object.entries(groups)) { try { p[k] = decodeURIComponent(v); } catch { throw fail(400, 'bad address'); } }
       if (p.bank !== undefined && !can(p.bank)) throw fail(403, 'this token does not cover that bank');
       const body = ['POST', 'PUT', 'PATCH'].includes(req.method) ? await readBody(req) : {};
+      // Send the same Idempotency-Key again after a lost answer and nothing is done twice.
+      const again = req.headers['idempotency-key'];
+      const once = again && p.bank && route.access !== 'read' ? `once:${sha256(`${token.id} ${route.path} ${again}`).slice(0, 24)}` : null;
+      if (once) { const was = memory.store.getSide(p.bank, once); if (was) { if (was.body !== sha256(JSON.stringify(body))) throw fail(409, 'this key was used for a different request'); return send(200, was.out); } }
       const t = performance.now();
       const out = await route.run(memory, { ...p, body, url, can, cap, level, job, jobs });
       const c = (count.byRoute[`${route.method} ${route.path}`] ??= { s: 0, n: 0 });
       c.s += (performance.now() - t) / 1000; c.n++;
+      if (once) { memory.store.setSide(p.bank, once, { body: sha256(JSON.stringify(body)), out, at: Date.now() }); memory.store.trimSide(p.bank, 'once:', 1000); }
       send(200, out);
     } catch (e) {
       count.errors++;

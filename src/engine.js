@@ -4,14 +4,15 @@ import crypto from 'node:crypto';
 import { open, passKey, randomId, SCRYPT, seal, sha256, writePrivate } from './crypto.js';
 import { clean, inspect, redact, RULES, TRUST, TRUST_NAME, trustLevel } from './defense.js';
 import { features } from './features.js';
+import { more } from './more.js';
 import { makeEars, makeEmbedder, makeEyes, makeLlm } from './llm.js';
-import { html, readFileText } from './files.js';
+import { readApart } from './files.js';
 import { getPage, postJson } from './net.js';
 import { Index, search } from './search.js';
 import { meaning } from './meaning.js';
 import { rerank } from './rerank.js';
 import { Store } from './store.js';
-import { chunks, entities, fold, terms, tokenCount } from './text.js';
+import { chunks, statements, entities, fold, terms, tokenCount } from './text.js';
 import { findDates, isoDay, parseTime } from './time.js';
 
 export const LIMITS = { content: 2_000_000, facts: 200_000, tag: 64, tags: 20, name: 100, meta: 4000, page: 40_000 };
@@ -79,12 +80,13 @@ export class Forgetmeknot {
     this.listeners = new Set();
   }
 
-  getLlm() { if (!this.llm && this.lazy && this.store.config.llm) this.llm = makeLlm(this.store.config.llm, this.env); return this.llm; }
+  getLlm() { if (!this.llm && this.lazy && this.store.config.llm) this.llm = this.logged(makeLlm(this.store.config.llm, this.env)); return this.llm; }
   getEmbed() { if (!this.embed && this.lazy && this.store.config.embedder) this.embed = makeEmbedder(this.store.config.embedder, this.env); return this.embed; }
 
   // ---- banks ----
+  checkBankName(name) { if (typeof name !== 'string' || !NAME.test(name)) throw new Error('a bank name uses letters, numbers, spaces and . _ : @ + - (100 at most)'); }
   createBank(name, { template = 'blank', mission, directives = [], disposition, retentionDays, defense } = {}) {
-    if (typeof name !== 'string' || !NAME.test(name)) throw new Error('a bank name uses letters, numbers, spaces and . _ : @ + - (100 at most)');
+    this.checkBankName(name);
     if (!Object.hasOwn(TEMPLATES, template)) throw new Error(`unknown template "${template}". Use one of: ${Object.keys(TEMPLATES).join(', ')}`);
     const t = TEMPLATES[template];
     const bank = this.store.createBank(name, {
@@ -102,6 +104,7 @@ export class Forgetmeknot {
     if (p.disposition !== undefined) patch.disposition = clampDisposition({ ...this.need(name).bank.disposition, ...p.disposition });
     if (p.retentionDays !== undefined) patch.retentionDays = this.checkDays(p.retentionDays);
     if (p.names !== undefined) patch.names = this.checkNames(p.names);
+    if (p.sort !== undefined) patch.sort = this.checkSort(p.sort);
     if (p.types !== undefined) patch.types = this.checkTypes(p.types);
     if (p.sessionDays !== undefined) patch.sessionDays = this.checkDays(p.sessionDays);
     if (p.root !== undefined) patch.root = p.root ? String(p.root) : null;
@@ -174,11 +177,15 @@ export class Forgetmeknot {
 
     let pieces = null;
     let usedModel = false;
-    const llm = o.extract === false ? null : this.getLlm();
+    const llm = o.extract === false || o.keep === 'whole' ? null : this.getLlm();
     if (llm && (o.extract || content.length > 200)) {
       try { pieces = (await this.extract(llm, content, context, at)).map((p) => ({ ...p, text: wash(p.text) })); usedModel = true; } catch { pieces = null; }
     }
-    pieces ??= chunks(content).map((text) => ({ text }));
+    // keep: 'whole' stores the text as it is, in as few pieces as fit. Good for quotes, poems, contracts.
+    if (o.keep !== undefined && !['lines', 'whole'].includes(o.keep)) throw new Error('keep is lines or whole');
+    if (o.keep === 'whole') { pieces = (content.match(/[\s\S]{1,3900}(?:\n|$)|[\s\S]{1,3900}/g) ?? [content]).map((text) => ({ text })); usedModel = false; }
+    pieces ??= statements(content).flatMap((p) => chunks(p.text).map((text) => ({ text, head: p.head })));
+    const labelled = this.sorter(state.bank);
 
     // From here on the work is done on a fresh read, and done again if another process writes first.
     return this.again(async () => {
@@ -201,6 +208,7 @@ export class Forgetmeknot {
       let duplicates = 0;
       let forgotten = 0;
       const tomb = new Set(state.bank.forgotten ?? []);
+      const retired = new Set([...state.records.values()].filter((r) => r.state === 'retired').map((r) => fold(r.text)));
       // Labels travel with the memory, so they are held to the same rules as its text.
       const look = { strict: trust < TRUST.agent };
       const side = [context, doc ?? '', ...tags, ...Object.entries(meta).flat().map(String)].flatMap((t) => (t ? inspect(t, look) : []));
@@ -210,20 +218,23 @@ export class Forgetmeknot {
         const hash = sha256(`${doc ?? ''}\n${fold(text)}`).slice(0, 32);
         if (known.has(hash)) { duplicates++; continue; }
         // What you asked to forget does not creep back in from a transcript or an agent. Only you can say it again.
-        if (trust < TRUST.user || o.automatic) { if (tomb.has(textHash(text))) { forgotten++; continue; } }
-        const flags = [...new Set([...inspect(text, look), ...side])];
+        if (trust < TRUST.user || o.automatic) { if (tomb.has(textHash(text)) || retired.has(fold(text))) { forgotten++; continue; } }
+        const about = context || p.head || '';
+        const flags = [...new Set([...inspect(text, look), ...(p.head ? inspect(p.head, look) : []), ...side])];
         const held = flags.length > 0 && trust < TRUST.user;
         if (held) quarantined++;
-        const ents = [...entities(`${context} ${text}`), ...(Array.isArray(o.names) ? o.names.slice(0, 20).map((n) => wash(String(n)).slice(0, 80)).map((name) => ({ key: fold(name), name })) : [])];
+        const ents = [...entities(`${about} ${text}`), ...(Array.isArray(o.names) ? o.names.slice(0, 20).map((n) => wash(String(n)).slice(0, 80)).map((name) => ({ key: fold(name), name })) : [])];
         const rec = {
-          id: randomId(), kind: 'fact', type: p.type ?? o.type ?? (source === 'agent' && /\b(?:I|we)\b/.test(text) ? 'experience' : 'world'), text, context, at,
-          created: Date.now(), doc, seq: seq++, tags, meta, trust, source, state: held ? 'quarantined' : 'active', flags, hash,
+          id: randomId(), kind: 'fact', type: p.type ?? o.type ?? (source === 'agent' && /\b(?:I|we)\b/.test(text) ? 'experience' : 'world'), text, context: about, at,
+          created: Date.now(), doc, seq: seq++, tags: held ? tags : [...new Set([...tags, ...labelled(text)])].slice(0, LIMITS.tags), meta, trust, source, state: held ? 'quarantined' : 'active', flags, hash,
           entities: [...new Set([...ents.map((e) => e.key), ...(p.entities ?? []).map((e) => fold(String(e))).filter((e) => e.length > 1 && e.length < 80)])],
           names: Object.fromEntries(ents.map((e) => [e.key, e.name])), dates: findDates(text, at).map((d) => [d.start, d.end]), labels: labelsOf(text),
         };
         known.set(hash, rec);
         put.push(rec);
       }
+      // A trial run: shows what would happen and writes nothing.
+      if (o.dryRun) return { dryRun: true, stored: put.length, duplicates, quarantined, ...(forgotten ? { forgotten } : {}), redacted, model: usedModel, memories: put.map((r) => ({ text: r.text, type: r.type, tags: r.tags, names: r.entities.map((e) => r.names[e] ?? e), labels: r.labels, ...(r.state === 'quarantined' ? { held: r.flags } : {}) })) };
       const embed = this.getEmbed();
       if (embed && put.length) await this.addVectors(embed, put);
       const obs = this.consolidate(state, put, gone);
@@ -292,7 +303,7 @@ export class Forgetmeknot {
   consolidate(state, fresh, gone = new Set()) {
     const put = new Map();
     const del = new Set();
-    const facts = [...state.records.values()].filter((r) => (r.kind === 'fact' || r.kind === 'observation') && r.state !== 'quarantined' && !gone.has(r.id));
+    const facts = [...state.records.values()].filter((r) => (r.kind === 'fact' || r.kind === 'observation') && r.state === 'active' && !gone.has(r.id));
     const sig = new Map();
     const inv = new Map();
     const add = (r) => { const t = termSet(r); sig.set(r.id, { r, t }); for (const x of t) { if (!inv.has(x)) inv.set(x, new Set()); inv.get(x).add(r.id); } };
@@ -408,11 +419,11 @@ export class Forgetmeknot {
    * Finds memories for a question. External memories are left out unless you ask for them,
    * and the reply says how many were left out.
    */
-  async recall(bankName, query, { types, tags, tagsMatch = 'any', tagGroups, since, until, asOf, maxTokens = 2048, limit = 50, budget = 'mid', minTrust = 'repo', includeExternal = false, minScore = 0, deep, include = [], trace = false, now, off, quiet = false } = {}) {
+  async recall(bankName, query, { types, tags, tagsMatch = 'any', tagGroups, since, until, asOf, maxTokens = 2048, limit = 50, budget = 'mid', minTrust = 'repo', includeExternal = false, minScore = 0, deep, include = [], trace = false, now, off, quiet = false, dedup = true, includeUntagged = false } = {}) {
     if (typeof query !== 'string' || !query.trim()) throw new Error('query is required');
     const pool = { low: 40, mid: 120, high: 400 }[budget];
     if (!pool) throw new Error('budget is low, mid or high');
-    if (!['any', 'all', 'none'].includes(tagsMatch)) throw new Error('tagsMatch is any, all or none');
+    if (!['any', 'all', 'none', 'exact'].includes(tagsMatch)) throw new Error('tagsMatch is any, all, none or exact');
     const extra = new Set(include);
     for (const x of extra) if (!['source', 'names', 'evidence'].includes(x)) throw new Error('include takes source, names or evidence');
     const state = this.need(bankName);
@@ -430,7 +441,8 @@ export class Forgetmeknot {
       if (byTags && !byTags(new Set(r.tags))) return false;
       if (tags?.length) {
         const own = new Set(r.tags);
-        const hit = tagsMatch === 'all' ? tags.every((t) => own.has(t)) : tags.some((t) => own.has(t));
+        if (!own.size && includeUntagged) return true;
+        const hit = tagsMatch === 'exact' ? own.size === tags.length && tags.every((t) => own.has(t)) : tagsMatch === 'all' ? tags.every((t) => own.has(t)) : tags.some((t) => hasTag(own, t));
         if (tagsMatch === 'none' ? hit : !hit) return false;
       }
       return true;
@@ -445,11 +457,11 @@ export class Forgetmeknot {
     // Looking back: rebuild the bank as it stood on that day, with beliefs in their older wording.
     if (then !== null) { ix = new Index(pastRecords(state.records, then)); }
     const net = off?.includes('network') || deep === false || budget === 'low' ? null : (texts) => rerank(q, texts);
-    const r = search(ix, q, { keep, now: now ? parseTime(now) : then ?? Date.now(), pool, maxTokens: Math.min(Math.max(+maxTokens || 2048, 50), 200_000), limit: Math.min(Math.max(+limit || 50, 1), 500), queryVec, vecs, trace, off, minScore, net });
+    const r = search(ix, q, { keep, now: now ? parseTime(now) : then ?? Date.now(), pool, maxTokens: Math.min(Math.max(+maxTokens || 2048, 50), 200_000), limit: Math.min(Math.max(+limit || 50, 1), 500), queryVec, vecs, trace, off, minScore, net, dedup });
     if (!quiet) { this.store.audit('recall', { bank: state.bank.id, hits: r.hits.length }); this.touch(bankName, r.hits.slice(0, 10).map((h) => h.record.id)); }
     return {
       memories: r.hits.map((h) => ({ ...present(h.record), score: h.score, ...(h.why ? { why: h.why } : {}), ...(extra.has('source') ? { original: this.sourceText(state, h.record) } : {}), ...(extra.has('names') ? { names: (h.record.entities ?? []).map((e) => h.record.names?.[e] ?? e) } : {}), ...(extra.has('evidence') && h.record.evidence ? { evidence: h.record.evidence.map((e) => ({ id: e.id, quote: e.quote, trust: TRUST_NAME[e.trust] })) } : {}) })),
-      tokens: r.tokens,
+      tokens: r.tokens, fit: r.fit,
       hidden: { external: hiddenExternal, quarantined: [...state.records.values()].filter((x) => x.state === 'quarantined').length },
       ...(then !== null ? { asOf: isoDay(then) } : {}), ...(r.trace ? { trace: r.trace } : {}),
     };
@@ -575,7 +587,7 @@ export class Forgetmeknot {
   }
 
   /** Writes pages as Markdown files. This is plaintext on disk, so it only runs when you ask for it. */
-  async exportPages(bankName, dir) {
+  async exportPages(bankName, dir, { names = false } = {}) {
     const root = path.resolve(dir);
     fs.mkdirSync(root, { recursive: true, mode: 0o700 });
     const real = fs.realpathSync(root);
@@ -591,6 +603,21 @@ export class Forgetmeknot {
       files.push(file);
     }
     this.store.audit('page.export', { files: files.length });
+    // One file per name, linked to each other, so the folder opens as a graph in Obsidian and can be searched with grep.
+    if (names) {
+      const g = this.graph(bankName, { limit: 400 }), of = new Map(g.nodes.map((n) => [n.id, n]));
+      const safe = (n) => n.replace(/[^\p{L}\p{N} ._@#-]+/gu, '-').replace(/^[.\s]+|[.\s]+$/g, '').slice(0, 80) || 'name';
+      const folder = path.join(real, 'Names');
+      fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
+      if (fs.realpathSync(folder) !== folder) throw new Error('the Names folder is a link to somewhere else');
+      for (const n of g.nodes) {
+        const near = g.links.filter((l) => l.a === n.id || l.b === n.id).slice(0, 20).map((l) => { const o = of.get(l.a === n.id ? l.b : l.a); return `- ${l.how && l.from === n.id ? `${l.how} ` : ''}[[${safe(o.name)}]]`; });
+        const file = path.join(folder, `${safe(n.name)}.md`);
+        writePrivate(file, `# ${n.name}\n\n${n.type}, ${n.count} memories\n\n${this.about(bankName, n.name).memories.filter((m) => m.source !== 'external').map((m) => `- ${m.text.replace(/\s+/g, ' ')} (${m.date}, ${m.source})`).join('\n')}\n${near.length ? `\n## Tied to\n\n${near.join('\n')}\n` : ''}`);
+        files.push(file);
+      }
+      writePrivate(path.join(folder, 'index.md'), `# Names\n\n${g.nodes.map((n) => `- [[${safe(n.name)}]], ${n.type}, ${n.count}`).join('\n')}\n`);
+    }
     return files;
   }
 
@@ -637,7 +664,7 @@ export class Forgetmeknot {
   /** Adds a file of any kind it can read. Your own files count as yours; say source: 'external' for ones you were sent. */
   async addFile(bankName, file, { source = 'user', tags, title, data } = {}) {
     const c = this.store.config;
-    const parts = await readFileText(file, { data, see: makeEyes(c.llm, this.env), hear: makeEars(c.ears, this.env) });
+    const parts = await readApart(file, { data, see: makeEyes(c.llm, this.env), hear: makeEars(c.ears, this.env) });
     const out = [];
     for (const p of parts) out.push(await this.addKnowledge(bankName, { title: title ?? p.title, text: p.text, uri: data ? null : path.resolve(file), source, tags }));
     return out[0];
@@ -646,9 +673,9 @@ export class Forgetmeknot {
   async addPageFromWeb(bankName, url, { tags, title } = {}) {
     const r = await getPage(url);
     const pdf = /application\/pdf/.test(r.type) || r.data.subarray(0, 5).toString() === '%PDF-';
-    const raw = pdf ? (await readFileText('page.pdf', { data: r.data }))[0].text : r.data.toString();
+    const raw = pdf ? (await readApart('page.pdf', { data: r.data }))[0].text : r.data.toString();
     const name = title ?? (!pdf && /<title[^>]*>([^<]{1,200})/i.exec(raw)?.[1].replace(/\s+/g, ' ').trim()) ?? null;
-    return this.addKnowledge(bankName, { title: name || r.url, text: pdf || !/html/.test(r.type) ? raw : html(raw), uri: r.url, source: 'external', tags });
+    return this.addKnowledge(bankName, { title: name || r.url, text: pdf || !/html/.test(r.type) ? raw : (await readApart('page.html', { data: r.data }))[0].text, uri: r.url, source: 'external', tags });
   }
   listKnowledge(bankName) {
     const m = new Map();
@@ -701,7 +728,7 @@ export class Forgetmeknot {
   get(bankName, id) {
     const r = this.need(bankName).records.get(id);
     if (!r || r.kind === 'page') throw Object.assign(new Error(`no memory ${id}`), { status: 404 });
-    return { ...present(r), flags: r.flags, metadata: r.meta, document: r.doc, sources: r.sources, evidence: r.evidence?.map((e) => ({ ...e, trust: TRUST_NAME[e.trust] })), history: r.history, disputed: r.disputed, supersededBy: r.supersededBy };
+    return { ...present(r), flags: r.flags, metadata: r.meta, document: r.doc, sources: r.sources, evidence: r.evidence?.map((e) => ({ ...e, trust: TRUST_NAME[e.trust] })), history: r.history, disputed: r.disputed, supersededBy: r.supersededBy, ...(r.retired ? { retired: { at: r.retired, reason: r.reason } } : {}), reasons: this.reasons(bankName, r) };
   }
   list(bankName, { type, tag, state = 'active', offset = 0, limit = 50, q, folded = false, source } = {}) {
     const f = q ? fold(q) : null;
@@ -800,10 +827,12 @@ export class Forgetmeknot {
   close() { this.store.close(); }
 }
 
+// "user:*" matches any tag that starts with "user:"
+const hasTag = (own, t) => (t.endsWith('*') ? [...own].some((x) => x.startsWith(t.slice(0, -1))) : own.has(t));
 // { and: [...] }, { or: [...] }, { not: x } or a plain tag, nested up to five deep
 function tagRule(g, depth = 0) {
   if (depth > 5) throw new Error('tag groups are nested too deep');
-  if (typeof g === 'string') return (own) => own.has(g);
+  if (typeof g === 'string') return (own) => hasTag(own, g);
   if (Array.isArray(g?.and)) { const l = g.and.map((x) => tagRule(x, depth + 1)); return (own) => l.every((f) => f(own)); }
   if (Array.isArray(g?.or)) { const l = g.or.map((x) => tagRule(x, depth + 1)); return (own) => l.some((f) => f(own)); }
   if (g && Object.hasOwn(g, 'not')) { const f = tagRule(g.not, depth + 1); return (own) => !f(own); }
@@ -866,4 +895,4 @@ function brief(memories) {
   };
 }
 
-Object.assign(Forgetmeknot.prototype, features);
+Object.assign(Forgetmeknot.prototype, features, more);

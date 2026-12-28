@@ -52,12 +52,13 @@ export const tokenCount = (s) => {
   return Math.ceil(ascii / 3.8 + other / 1.5);
 };
 
-const NOT_NAME = new Set('the this that these those a an and but or so if when while then there here he she it we you they i my our your his her its their what who where why how is are was were do does did can could will would should may might must have has had not no yes hey hi hello thanks thank ok okay oh wow well also just please maybe sure great good nice after before since because monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december today yesterday tomorrow always never all some every each use add note make switch run only new see set mondays tuesdays wednesdays thursdays fridays saturdays sundays most more many any other another first last next one two both during before while under over'.split(' '));
+const NOT_NAME = new Set('the this that these those a an and but or so if when while then there here he she it we you they i my our your his her its their what who where why how is are was were do does did can could will would should may might must have has had not no yes hey hi hello thanks thank ok okay oh wow well also just please maybe sure great good nice after before since because monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december today yesterday tomorrow always never all some every each use add note make switch run only new see set mondays tuesdays wednesdays thursdays fridays saturdays sundays most more many any other another first last next one two both during before while under over ignore disregard forget remember please send mail delete clear fix open close start stop check keep move put get show update build deploy test write read call ask tell try change replace clean restart install remove create rename our'.split(' '));
 
 const UNIT = /^(?:[KMGT]?B|[KMG]Hz|PX|AM|PM|KM|KG|CM|MM|OK|TODO|FIXME|NB|PS|ID|II|III|IV)$/;
 
 /** Names, code symbols, files, packages, handles and issue numbers, folded for matching. */
 export function entities(text) {
+  text = text.replace(/\[REDACTED:\w+\]/g, ' ');
   const out = new Map();
   const add = (raw) => { const k = fold(raw).trim(); if (k.length > 1 && k.length < 80 && !NOT_NAME.has(k) && !UNIT.test(raw)) out.set(k, raw); };
   for (const m of text.matchAll(/\[\[([^\]\n|]{2,80})/g)) add(m[1]);
@@ -67,7 +68,7 @@ export function entities(text) {
   for (const m of text.matchAll(/(?<![\w/.@-])(?:[A-Z][\w-]{1,30}\.(?:js|io|ai|dev|app|com|net|co|sh|so)|[A-Z]{2,6}-\d{1,7})(?![\w/])/g)) { add(m[0]); text = text.replaceAll(m[0], ' '.repeat(m[0].length)); }
   for (const m of text.matchAll(/(?<!\w)[@#][\w-]{2,40}/g)) add(m[0]);
   for (const m of text.matchAll(/\b(?:[a-z]+[A-Z]\w{1,40}|[A-Z][a-z]+(?:[A-Z][a-z]*)+\d*|[a-z]+_[a-z_]{2,40}|[A-Z]{2,10}\d{0,4})\b/g)) add(m[0]);
-  for (const m of text.matchAll(/(?<![\p{L}\p{N}_])\p{Lu}[\p{Ll}\p{M}]+(?![\p{L}\p{N}_])(?:[ -](?:\p{Lu}[\p{L}\p{M}]+|(?:of|the|de|al|bin|van)(?= \p{Lu}))){0,4}/gu)) {
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}_])\p{Lu}[\p{Ll}\p{M}]+(?![\p{L}\p{N}_])(?:[ -](?:\p{Lu}[\p{L}\p{M}]+|(?:of(?: the)?|de|al|bin|van|la)(?= \p{Lu}))){0,4}/gu)) {
     const parts = m[0].split(' ');
     while (parts.length && NOT_NAME.has(fold(parts[0]))) parts.shift();
     if (!parts.length) continue;
@@ -111,4 +112,28 @@ export function chunks(text, max = 420) {
   }
   if (cur) out.push(cur);
   return out.map((s) => s.trim()).filter(Boolean);
+}
+
+/**
+ * Splits a note into single statements. Each full line stands alone, so one bad line does not spoil its neighbours.
+ * Short fragments and lines that only go on from the one before stay together. Code blocks are kept whole.
+ */
+export function statements(text) {
+  const out = [];
+  let head = '';
+  for (const part of text.split(/(```[\s\S]*?(?:```|$))/g)) {
+    if (part.startsWith('```')) { if (part.trim().length > 6) out.push({ text: part.trim(), code: true }); continue; }
+    for (const raw of part.split(/\n+/)) {
+      const h = /^\s*#{1,6}\s+(.{1,120})$/.exec(raw);
+      if (h) { head = h[1].trim(); continue; }
+      const line = raw.trim().replace(/^(?:[-*•]|\d{1,3}[.)])\s+(?:\[[ xX]\]\s+)?/, '');
+      if (!line) continue;
+      const last = out.at(-1);
+      const whole = (line.match(/[\p{L}\p{N}]+/gu) ?? []).length >= 3 || /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Thai}/u.test(line);
+      // "Reasons:" belongs with what follows, a stray word with what came before
+      if (last?.open || (last && !last.code && !whole)) { last.text = `${last.text}${/\n/.test(last.text) || last.open ? ' ' : '\n'}${line}`; last.open = /:$/.test(line); continue; }
+      out.push({ text: line, head, open: /:$/.test(line) });
+    }
+  }
+  return out;
 }
