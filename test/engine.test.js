@@ -62,6 +62,7 @@ test('repeated facts become one belief with proof, and a change keeps its histor
   assert.match(o.text, /5000/);
   assert.match(o.history.at(-1).text, /4000/);
   assert.match((await m.recall('b', 'billing port')).memories[0].text, /5000/);
+  assert.ok(m.list('b', { type: 'world' }).items.filter((x) => /4000/.test(x.text)).every((x) => x.outdated));
   m.close(); done();
 });
 

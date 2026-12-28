@@ -1,5 +1,5 @@
 // A small transformer that reads the question and one memory together and says how well they fit.
-// Two attention layers, 4.4 million weights, run here on the CPU through a 700-byte WebAssembly core. Nothing leaves the machine.
+// Two attention layers, 4.4 million weights, run here on the CPU through a 337-byte WebAssembly core. Nothing leaves the machine.
 // Model: ms-marco-TinyBERT-L2-v2 by the Sentence Transformers team (Apache-2.0), shrunk to 8-bit numbers.
 import fs from 'node:fs';
 import { readModel } from './meaning.js';

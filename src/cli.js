@@ -285,7 +285,7 @@ async function main() {
     case 'app': case 'serve': {
       const s = await import('./server.js');
       const tls = o['tls-cert'] ? { cert: fs.readFileSync(o['tls-cert']), key: fs.readFileSync(o['tls-key']) } : undefined;
-      const srv = await s.createServer(m, { host: o.host, port: o.port ? +o.port : undefined, publicHost: o['public-host']?.toLowerCase(), tls });
+      const srv = await s.createServer(m, { inContainer: process.env.FORGETMEKNOT_CONTAINER === '1', host: o.host, port: o.port ? +o.port : undefined, publicHost: o['public-host']?.toLowerCase(), tls });
       const base = `${tls ? 'https' : 'http'}://${o['public-host'] ?? '127.0.0.1'}:${srv.address().port}`;
       console.log(`Listening on ${base}`);
       if (person) {

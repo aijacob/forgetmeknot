@@ -353,8 +353,8 @@ export class Forgetmeknot {
       if (f.at < o.at) { o.history.unshift({ text: f.text, at: f.at, from: f.id }); o.sources.push(f.id); put.set(o.id, o); return; }
       o.history.push({ text: o.text, at: o.at, from: o.textFrom, until: f.at });
       o.history = o.history.slice(-10);
-      const old = put.get(o.textFrom) ?? state.records.get(o.textFrom);
-      if (old) put.set(old.id, { ...old, supersededBy: f.id });
+      // Everything that backed the old wording is outdated now, not only the last line of it.
+      for (const id of new Set([o.textFrom, ...o.evidence.map((e) => e.id)])) { const old = put.get(id) ?? state.records.get(id); if (old?.kind === 'fact' && !old.supersededBy) put.set(id, { ...old, supersededBy: f.id }); }
       take();
       o.evidence = [src(f)];
       o.sources.push(f.id);

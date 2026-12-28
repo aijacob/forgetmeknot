@@ -169,14 +169,18 @@ export function search(index, query, { keep = () => true, now = Date.now(), pool
     const score = 0.45 * (f / fmax) + 0.35 * ((bm.get(i) || 0) / best) + 0.3 * (cover / idfSum) + 0.15 * phrase + 0.1 * names + COS * ((cos.get(i) || 0) / cmax)
       + (spans.length && overlap(d.r, spans) ? 0.2 : 0) + 0.04 * Math.exp(-age / 90) + 0.02 * (d.r.trust ?? 0)
       + (d.r.kind === 'observation' ? 0.05 + 0.02 * Math.min(5, d.r.proof || 0) : 0) + (d.r.kind === 'knowledge' ? 0.05 : 0) - (d.r.supersededBy ? 0.25 : 0);
-    return { r: d.r, score, i, cover: cover / idfSum, cos: cos.get(i) || 0 };
+    const known = (spans.length && overlap(d.r, spans) ? 0.2 : 0) - (d.r.supersededBy ? 0.25 : 0);
+    return { r: d.r, score, i, known, cover: cover / idfSum, cos: cos.get(i) || 0 };
   }).sort((a, b) => b.score - a.score || (a.r.id < b.r.id ? -1 : 1));
 
-  // The network reads the question with each of the best candidates and nudges the order.
+  // The network reads the question together with each of the 20 best candidates and nudges the order.
   if (net && rows.length > 1) {
-    const head = rows.slice(0, 30), top1 = head[0].score || 1;
+    const head = rows.slice(0, 20), top1 = head[0].score || 1;
     const fit = net(head.map((h) => h.r.text));
-    head.forEach((h, k) => { h.fit = 1 / (1 + Math.exp(-fit[k])); h.score = (h.score / top1 * 2 + h.fit) / 3 * top1; });
+    // The network's raw scores only mean something next to each other, so they are stretched over this list,
+    // but never so far that a tiny difference decides. It also cannot know what is outdated or which date was meant.
+    const lo = Math.min(...fit), span = Math.max(6, Math.max(...fit) - lo);
+    head.forEach((h, k) => { h.fit = 1 / (1 + Math.exp(-fit[k])); h.score = ((h.score / top1) * 4 + (fit[k] - lo) / span) / 5 * top1 + (h.known ?? 0) * 0.5; });
     [...head].sort((a, b) => b.fit - a.fit).forEach((h, k) => { h.read = k + 1; });
     head.sort((a, b) => b.score - a.score || (a.r.id < b.r.id ? -1 : 1));
     rows.splice(0, head.length, ...head);

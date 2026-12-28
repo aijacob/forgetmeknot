@@ -144,9 +144,10 @@ const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/cs
 const FILES = new Map(fs.readdirSync(UI).filter((f) => TYPES[path.extname(f)]).map((f) => { const data = fs.readFileSync(new URL(f, UI)); return [f === 'index.html' ? '/' : `/ui/${f}`, { data, type: TYPES[path.extname(f)], tag: `"${sha256(data).slice(0, 20)}"` }]; }));
 const CSP = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; require-trusted-types-for 'script'; trusted-types 'none'";
 
-export function createServer(memory, { host = '127.0.0.1', port = 7433, publicHost, tls } = {}) {
+/** `inContainer` allows plain HTTP on every address of a container. Publish its port on 127.0.0.1 only. */
+export function createServer(memory, { host = '127.0.0.1', port = 7433, publicHost, tls, inContainer = false } = {}) {
   const local = ['127.0.0.1', '::1', 'localhost'].includes(host);
-  if (!local && !tls) throw new Error('listening beyond this machine needs --tls-cert and --tls-key');
+  if (!local && !tls && !inContainer) throw new Error('listening beyond this machine needs --tls-cert and --tls-key');
   const fails = new Map();
   // Long tasks run one at a time. The list lives in memory only.
   const jobs = new Map();
