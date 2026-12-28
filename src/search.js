@@ -1,9 +1,11 @@
 // In-memory search over one bank: keywords (BM25), meaning (embeddings, when configured), links and time.
+import { family } from './family.js';
 import { entities, fold, terms, tokenCount, words } from './text.js';
 import { findDates } from './time.js';
 
 const B = 0.6, K1 = 1.2;
 const DAY = 864e5;
+const COS = 0.2;
 // Shared across index rebuilds. Record objects are replaced, never edited, so this cannot go stale.
 const memo = new WeakMap();
 const termsOf = (r) => { let t = memo.get(r); if (!t) memo.set(r, (t = terms(r.text))); return t; };
@@ -88,17 +90,20 @@ const overlap = (r, spans, slack = 0) => {
  * Runs the searches side by side, merges them by rank, reranks the best and trims to a token budget.
  * keep(record) decides what the caller may see and is applied before anything is scored.
  */
-export function search(index, query, { keep = () => true, now = Date.now(), pool = 120, maxTokens = 2048, limit = 50, queryVec = null, vecs = null, trace = false, off = [] } = {}) {
+export function search(index, query, { keep = () => true, now = Date.now(), pool = 120, maxTokens = 2048, limit = 50, queryVec = null, vecs = null, trace = false, off = [], minScore = 0, net = null } = {}) {
+  off ??= [];
   const n = index.docs.length;
   if (!n) return { hits: [], tokens: 0, considered: 0 };
   const ok = index.docs.map((d) => keep(d.r));
   const allow = (list) => list.filter(([i]) => ok[i]);
   const qTerms = [...new Set(terms(query))];
   const weights = index.expand(qTerms);
+  const near = new Map(weights);
+  if (!off.includes('family')) for (const t of qTerms) for (const f of family(t)) if (!near.has(f) && index.post.has(f)) near.set(f, 0.3);
   const spans = findDates(query, now);
   const lists = {};
 
-  const bm = off.includes('keyword') ? new Map() : index.bm25(weights);
+  const bm = off.includes('keyword') ? new Map() : index.bm25(near);
   lists.keyword = allow(ranked(bm));
 
   if (queryVec && vecs && !off.includes('semantic')) {
@@ -146,6 +151,8 @@ export function search(index, query, { keep = () => true, now = Date.now(), pool
   // Rerank on what a rank alone cannot show: how much of the question is covered, word order, time, evidence.
   const top = ranked(fused).slice(0, pool);
   const best = lists.keyword[0]?.[1] || 1;
+  const cos = new Map(lists.semantic ?? []);
+  const cmax = Math.max(0.3, lists.semantic?.[0]?.[1] || 0);
   const fmax = top[0]?.[1] || 1;
   const idfSum = [...weights.keys()].reduce((a, t) => a + index.idf(t), 0) || 1;
   const inTop = new Map(top.map(([i]) => [i, 0]));
@@ -159,11 +166,21 @@ export function search(index, query, { keep = () => true, now = Date.now(), pool
     const phrase = pairs.length ? pairs.filter((p) => flat.includes(p)).length / pairs.length : 0;
     const names = qEnts.size ? [...qEnts].filter((e) => d.r.entities?.includes(e)).length / qEnts.size : 0;
     const age = Math.max(0, now - d.r.at) / DAY;
-    const score = 0.45 * (f / fmax) + 0.35 * ((bm.get(i) || 0) / best) + 0.3 * (cover / idfSum) + 0.15 * phrase + 0.1 * names
+    const score = 0.45 * (f / fmax) + 0.35 * ((bm.get(i) || 0) / best) + 0.3 * (cover / idfSum) + 0.15 * phrase + 0.1 * names + COS * ((cos.get(i) || 0) / cmax)
       + (spans.length && overlap(d.r, spans) ? 0.2 : 0) + 0.04 * Math.exp(-age / 90) + 0.02 * (d.r.trust ?? 0)
       + (d.r.kind === 'observation' ? 0.05 + 0.02 * Math.min(5, d.r.proof || 0) : 0) + (d.r.kind === 'knowledge' ? 0.05 : 0) - (d.r.supersededBy ? 0.25 : 0);
     return { r: d.r, score, i };
   }).sort((a, b) => b.score - a.score || (a.r.id < b.r.id ? -1 : 1));
+
+  // The network reads the question with each of the best candidates and nudges the order.
+  if (net && rows.length > 1) {
+    const head = rows.slice(0, 30), top1 = head[0].score || 1;
+    const fit = net(head.map((h) => h.r.text));
+    head.forEach((h, k) => { h.fit = 1 / (1 + Math.exp(-fit[k])); h.score = (h.score / top1 * 2 + h.fit) / 3 * top1; });
+    [...head].sort((a, b) => b.fit - a.fit).forEach((h, k) => { h.read = k + 1; });
+    head.sort((a, b) => b.score - a.score || (a.r.id < b.r.id ? -1 : 1));
+    rows.splice(0, head.length, ...head);
+  }
 
   const hits = [];
   const seen = new Set();
@@ -171,6 +188,7 @@ export function search(index, query, { keep = () => true, now = Date.now(), pool
   let tokens = 0;
   for (const h of rows) {
     if (hits.length >= limit) break;
+    if (h.score < minScore) continue;
     if (covered.has(h.r.id)) continue; // already said by an observation above
     const key = fold(h.r.text);
     if (seen.has(key)) continue;
@@ -179,7 +197,7 @@ export function search(index, query, { keep = () => true, now = Date.now(), pool
     seen.add(key);
     tokens += cost;
     if (h.r.kind === 'observation') for (const s of h.r.sources) covered.add(s);
-    hits.push({ record: h.r, score: Math.round(h.score * 1000) / 1000, ...(trace ? { why: why.get(h.i) } : {}) });
+    hits.push({ record: h.r, score: Math.round(h.score * 1000) / 1000, ...(trace ? { why: { ...why.get(h.i), ...(h.read ? { network: h.read } : {}) } } : {}) });
   }
   return { hits, tokens, considered: fused.size, ...(trace ? { trace: { terms: Object.fromEntries(weights), dates: spans.map((s) => s.text), entities: [...qEnts], counts: Object.fromEntries(Object.entries(lists).map(([k, v]) => [k, v.length])) } } : {}) };
 }

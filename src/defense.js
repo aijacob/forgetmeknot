@@ -9,8 +9,10 @@ const INVISIBLE = /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180B-\u180E\u200
 const LATIN_JOINER = /(?<=[\x21-\x7E])[\u200C\u200D]+(?=[\x21-\x7E])/g;
 const CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/g;
 
+// <private>...</private> marks text that must never be kept. An unclosed tag hides the rest, to be safe.
+const PRIVATE = /<private>[\s\S]*?(?:<\/private>|$)/gi;
 export function clean(text) {
-  return String(text).replace(/\r\n?/g, '\n').replace(INVISIBLE, '').replace(LATIN_JOINER, '').replace(CONTROL, '').toWellFormed();
+  return String(text).replace(PRIVATE, ' ').replace(/\r\n?/g, '\n').replace(INVISIBLE, '').replace(LATIN_JOINER, '').replace(CONTROL, '').toWellFormed();
 }
 
 const luhn = (s) => {

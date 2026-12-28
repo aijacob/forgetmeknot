@@ -54,15 +54,20 @@ export const tokenCount = (s) => {
 
 const NOT_NAME = new Set('the this that these those a an and but or so if when while then there here he she it we you they i my our your his her its their what who where why how is are was were do does did can could will would should may might must have has had not no yes hey hi hello thanks thank ok okay oh wow well also just please maybe sure great good nice after before since because monday tuesday wednesday thursday friday saturday sunday january february march april may june july august september october november december today yesterday tomorrow always never all some every each use add note make switch run only new see set mondays tuesdays wednesdays thursdays fridays saturdays sundays most more many any other another first last next one two both during before while under over'.split(' '));
 
+const UNIT = /^(?:[KMGT]?B|[KMG]Hz|PX|AM|PM|KM|KG|CM|MM|OK|TODO|FIXME|NB|PS|ID|II|III|IV)$/;
+
 /** Names, code symbols, files, packages, handles and issue numbers, folded for matching. */
 export function entities(text) {
   const out = new Map();
-  const add = (raw) => { const k = fold(raw).trim(); if (k.length > 1 && k.length < 80 && !NOT_NAME.has(k)) out.set(k, raw); };
+  const add = (raw) => { const k = fold(raw).trim(); if (k.length > 1 && k.length < 80 && !NOT_NAME.has(k) && !UNIT.test(raw)) out.set(k, raw); };
+  for (const m of text.matchAll(/\[\[([^\]\n|]{2,80})/g)) add(m[1]);
   for (const m of text.matchAll(/`([^`\n]{2,60})`/g)) add(m[1]);
   for (const m of text.matchAll(/\b[\w-]{1,60}(?:\/[\w.-]{1,60}){1,8}|\b[\w-]{1,60}\.(?:js|ts|tsx|jsx|py|go|rs|rb|java|php|css|html|json|yml|yaml|toml|md|sql|sh)\b/g)) add(m[0]);
+  // Fly.io, Next.js, part numbers and ticket numbers
+  for (const m of text.matchAll(/(?<![\w/.@-])(?:[A-Z][\w-]{1,30}\.(?:js|io|ai|dev|app|com|net|co|sh|so)|[A-Z]{2,6}-\d{1,7})(?![\w/])/g)) { add(m[0]); text = text.replaceAll(m[0], ' '.repeat(m[0].length)); }
   for (const m of text.matchAll(/(?<!\w)[@#][\w-]{2,40}/g)) add(m[0]);
-  for (const m of text.matchAll(/\b(?:[a-z]+[A-Z]\w{1,40}|[A-Z][a-z]+[A-Z]\w{1,40}|[a-z]+_[a-z_]{2,40}|[A-Z]{2,10}\d{0,4})\b/g)) add(m[0]);
-  for (const m of text.matchAll(/(?<![\p{L}\p{N}_])\p{Lu}[\p{Ll}\p{M}]+(?![\p{Lu}\p{N}_])(?:[ -](?:\p{Lu}[\p{L}\p{M}]+|(?:of|the|de|al|bin|van)(?= \p{Lu}))){0,4}/gu)) {
+  for (const m of text.matchAll(/\b(?:[a-z]+[A-Z]\w{1,40}|[A-Z][a-z]+(?:[A-Z][a-z]*)+\d*|[a-z]+_[a-z_]{2,40}|[A-Z]{2,10}\d{0,4})\b/g)) add(m[0]);
+  for (const m of text.matchAll(/(?<![\p{L}\p{N}_])\p{Lu}[\p{Ll}\p{M}]+(?![\p{L}\p{N}_])(?:[ -](?:\p{Lu}[\p{L}\p{M}]+|(?:of|the|de|al|bin|van)(?= \p{Lu}))){0,4}/gu)) {
     const parts = m[0].split(' ');
     while (parts.length && NOT_NAME.has(fold(parts[0]))) parts.shift();
     if (!parts.length) continue;

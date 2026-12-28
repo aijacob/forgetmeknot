@@ -22,11 +22,24 @@ export function isPrivate(ip) {
 const loopback = (h) => /^(?:localhost|127(?:\.\d{1,3}){3}|\[?::1\]?)$/i.test(h);
 
 /**
- * JSON POST with no redirects, a size cap and a timeout.
+ * Requests with a size cap and a timeout.
  * allowLocal: true lets a model on this machine be used over plain http (Ollama, LM Studio).
  * Everything else must be https, and private addresses are refused at connect time, after DNS.
  */
 export function postJson(url, body, { headers = {}, allowLocal = false, timeout = 60_000, maxBytes = 20 << 20 } = {}) {
+  return call(url, { method: 'POST', body: Buffer.isBuffer(body) ? body : Buffer.from(typeof body === 'string' ? body : JSON.stringify(body)), headers: { 'content-type': 'application/json', ...headers }, allowLocal, timeout, maxBytes })
+    .then(({ data }) => { const text = data.toString(); try { return text ? JSON.parse(text) : null; } catch { return text; } });
+}
+/** Fetches a public page. Follows up to five redirects and checks every stop again. */
+export async function getPage(url, hops = 5) {
+  const r = await call(url, { method: 'GET', headers: { accept: 'text/html,text/plain,text/markdown,application/pdf;q=0.9' }, timeout: 30_000, maxBytes: 30 << 20, follow: true });
+  if (r.to) { if (!hops) throw new Error('too many redirects'); return getPage(new URL(r.to, url).href, hops - 1); }
+  return { ...r, url };
+}
+/** Passes a request on and hands back the live response, for the proxy. */
+export function relay(url, { headers, body, allowLocal }) { return call(url, { method: 'POST', body, headers, allowLocal, timeout: 600_000, live: true }); }
+
+function call(url, { method, body: data, headers = {}, allowLocal = false, timeout, maxBytes, follow, live }) {
   const u = new URL(url);
   const local = loopback(u.hostname);
   if (local && !allowLocal) return Promise.reject(new Error(`refusing to call a local address: ${u.hostname}`));
@@ -40,17 +53,17 @@ export function postJson(url, body, { headers = {}, allowLocal = false, timeout 
     if (!local && list.some((a) => isPrivate(a.address))) return cb(new Error(`refusing to call a private address behind ${name}`));
     return opts.all ? cb(null, list) : cb(null, list[0].address, list[0].family);
   });
-  const data = Buffer.from(typeof body === 'string' ? body : JSON.stringify(body));
   return new Promise((resolve, reject) => {
-    const req = (u.protocol === 'https:' ? https : http).request(u, { method: 'POST', lookup, headers: { 'content-type': 'application/json', 'content-length': data.length, 'user-agent': 'forgetmeknot', ...headers } }, (res) => {
+    const req = (u.protocol === 'https:' ? https : http).request(u, { method, lookup, headers: { ...(data ? { 'content-length': data.length } : {}), 'user-agent': 'forgetmeknot', ...headers } }, (res) => {
+      if (live) return resolve(res);
+      if (follow && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) { res.resume(); return resolve({ to: res.headers.location }); }
       const parts = [];
       let size = 0;
       res.on('data', (d) => { size += d.length; size > maxBytes ? req.destroy(new Error('the reply was too large')) : parts.push(d); });
       res.on('error', reject);
       res.on('end', () => {
-        const text = Buffer.concat(parts).toString();
         if (res.statusCode >= 300) return reject(Object.assign(new Error(`${u.hostname} answered ${res.statusCode}`), { status: res.statusCode }));
-        try { resolve(text ? JSON.parse(text) : null); } catch { resolve(text); }
+        resolve({ data: Buffer.concat(parts), type: String(res.headers['content-type'] ?? '') });
       });
     });
     req.setTimeout(timeout, () => req.destroy(new Error(`${u.hostname} did not answer in time`)));
