@@ -37,6 +37,7 @@ export function projectBank(cwd) {
 const SAFE = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.pager=cat', '-c', 'core.sshCommand=false', '-c', 'protocol.allow=never', '--no-pager'];
 const git = (root, args, { timeout = 60_000 } = {}) => execFileSync('git', [...SAFE, ...args], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, timeout, stdio: ['ignore', 'pipe', 'ignore'], env: { PATH: process.env.PATH, HOME: process.env.HOME, SystemRoot: process.env.SystemRoot, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' } });
 export function commits(root, max = 300) {
+  try { git(root, ['rev-parse', '--verify', '-q', 'HEAD']); } catch { return []; } // a new project without a first commit
   const out = git(root, ['log', `--max-count=${Math.min(Math.max(1, +max || 300), 5000)}`, '--no-merges', '--no-show-signature', '--no-color', '--name-only', '--format=%x1e%H%x1f%cI%x1f%s%x1f%b%x1f']);
   return out.split('\x1e').map((r) => r.trim().split('\x1f')).filter((r) => r.length >= 3)
     .map(([hash, date, subject, body = '', files = '']) => ({ hash, date, files: files.split('\n').map((f) => f.trim()).filter(Boolean), text: `${subject}\n${body.replace(/^(?:Signed-off-by|Co-authored-by|Change-Id|Reviewed-by):.*$/gim, '')}`.trim() }));

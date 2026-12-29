@@ -1,6 +1,6 @@
 {
   "name": "forgetmeknot",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Encrypted, local-first memory across sessions. No server, no API key, no poisoned memories.",
   "author": { "name": "Athul Iyju Jacob", "url": "https://athuliyjujacob.com" },
   "homepage": "https://github.com/aijacob/forgetmeknot",

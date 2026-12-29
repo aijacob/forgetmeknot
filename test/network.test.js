@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { bringSessions } from '../src/bring.js';
-import { projectBank } from '../src/project.js';
+import { learn, projectBank } from '../src/project.js';
 import { rerank } from '../src/rerank.js';
 import { runHook } from '../src/hooks.js';
 import { mcpHandler } from '../src/mcp.js';
@@ -64,6 +64,16 @@ const repo = (home) => {
   git('2026-03-01T00:00:00Z', 'add', '-A'); git('2026-03-01T00:00:00Z', 'commit', '-qm', 'later');
   return dir;
 };
+
+test('a project without a first commit can be learned from', async () => {
+  const { m, done, home } = fresh();
+  const dir = path.join(home, 'new'); fs.mkdirSync(dir);
+  execFileSync('git', ['init', '-q'], { cwd: dir });
+  fs.writeFileSync(path.join(dir, 'README.md'), 'We always write tests with Vitest.');
+  const r = await learn(m, 'b', dir);
+  assert.equal(r.commits, 0); assert.equal(r.documents, 1);
+  m.close(); done();
+});
 
 test('a note says when the file it names has changed or gone since', async () => {
   const { m, done, home } = fresh();
