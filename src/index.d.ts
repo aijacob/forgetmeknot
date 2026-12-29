@@ -37,6 +37,11 @@ export class Forgetmeknot {
   graph(bank: string, options?: { limit?: number; minTrust?: Source; asOf?: string }): { nodes: Record<string, unknown>[]; links: Record<string, unknown>[] };
   forFile(bank: string, path: string, options?: { limit?: number; minTrust?: Source }): Memory[];
   profile(bank: string, options?: { maxTokens?: number; days?: number }): Promise<{ lasting: Memory[]; recent: Memory[] }>;
+  /** Off the record: nothing agents do is saved until resume(), or for so many hours. */
+  pause(bank: string, options?: { hours?: number; notes?: boolean }): { on: boolean; notes: boolean; since?: string; until?: string | null };
+  resume(bank: string): { on: boolean; notes: boolean };
+  /** Marks notes that name a file which changed or went away after the note was written. */
+  checkMoved<T extends { id: string; text: string }>(bank: string, memories: T[], root?: string): (T & { moved?: { changed?: string[]; gone?: string[] } })[];
   recap(bank: string, options?: { days?: number; until?: string }): Record<string, unknown>;
   review(bank: string): { total: number; counts: Record<string, number>; items: Record<string, unknown>[] };
   tasks(bank: string, options?: { all?: boolean }): (Task & { waitsFor: string[] })[];
@@ -61,7 +66,7 @@ export function syncFolder(memory: Forgetmeknot, bank: string, dir: string, opti
 export function bringIn(memory: Forgetmeknot, bank: string, text: string, options?: { trusted?: boolean }): Promise<{ chats: number; memories: number; held: number }>;
 export function bringHindsight(memory: Forgetmeknot, bank: string, url: string, theirs: string, options?: { token?: string; trusted?: boolean }): Promise<{ memories: number; held: number; known: number }>;
 export function bringClaudeMem(memory: Forgetmeknot, bank: string, options?: { file?: string; project?: string }): Promise<{ memories: number; held: number; projects: string[] }>;
-export function bringSessions(memory: Forgetmeknot, options?: { project?: string; max?: number }): Promise<{ sessions: number; memories: number; banks: string[] }>;
+export function bringSessions(memory: Forgetmeknot, options?: { project?: string; max?: number }): Promise<{ sessions: number; memories: number; banks: string[]; agents: Record<string, number> }>;
 export function redact(text: string, options?: { off?: string[] }): { text: string; found: { rule: string; count: number }[] };
 export function inspect(text: string, options?: { strict?: boolean }): string[];
 export function createServer(memory: Forgetmeknot, options?: { host?: string; port?: number; publicHost?: string; tls?: { cert: Uint8Array; key: Uint8Array } }): Promise<import('node:http').Server>;

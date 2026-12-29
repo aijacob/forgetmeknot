@@ -24,7 +24,7 @@ Bring things in
   sync <folder> [--watch] [--pages]   keep a notes folder or Obsidian vault in step
   bring <file>                  an export from ChatGPT, Claude or another memory tool
   bring hindsight <url> <bank>  everything from a Hindsight server      bring claude-mem
-  bring sessions                past sessions of coding agents on this machine
+  bring sessions                past sessions of Claude, Codex, Gemini, Qwen and Copilot
   learn [--max 300]             read project docs, code and git history again
   docs | docs show <id> | docs tag <id> --tag <t> | docs delete <id>
 
@@ -57,6 +57,7 @@ Connections (all optional)
   webhook <url> [--secret-env]  webhook off
   mcp [--read-only] [--tools all|a,b] [--also <bank>]   run the MCP server over stdio
   token create|list|revoke      access tokens for the HTTP API
+  pause [--hours 2] [--all]     off the record: nothing is saved        resume
   audit | verify | doctor
 
 Common options: --bank <name> (default: this project)  --json  --tag  --source user|agent|repo|external`;
@@ -66,7 +67,7 @@ const { values: o, positionals: [cmd, ...args] } = (() => {
   try {
     return parseArgs({ allowPositionals: true, options: {
       bank: opt('string'), json: opt('boolean'), help: opt('boolean'), version: opt('boolean'), tag: opt('string', true), source: opt('string'), context: opt('string'), at: opt('string'), document: opt('string'), entity: opt('string'), before: opt('string'), since: opt('string'), until: opt('string'),
-      all: opt('boolean'), yes: opt('boolean'), external: opt('boolean'), trace: opt('boolean'), 'max-tokens': opt('string'), type: opt('string'), max: opt('string'), template: opt('string'), mission: opt('string'), directive: opt('string', true), skepticism: opt('string'), literalism: opt('string'), empathy: opt('string'), 'keep-days': opt('string'), off: opt('string', true), block: opt('boolean'), redact: opt('boolean'),
+      hours: opt('string'), all: opt('boolean'), yes: opt('boolean'), external: opt('boolean'), trace: opt('boolean'), 'max-tokens': opt('string'), type: opt('string'), max: opt('string'), template: opt('string'), mission: opt('string'), directive: opt('string', true), skepticism: opt('string'), literalism: opt('string'), empathy: opt('string'), 'keep-days': opt('string'), off: opt('string', true), block: opt('boolean'), redact: opt('boolean'),
       question: opt('string'), text: opt('string'), refresh: opt('boolean'), plaintext: opt('boolean'), trusted: opt('boolean'), name: opt('string'), 'base-url': opt('string'), 'key-env': opt('string'), 'secret-env': opt('string'), 'read-only': opt('boolean'), port: opt('string'), host: opt('string'), 'public-host': opt('string'), 'tls-cert': opt('string'), 'tls-key': opt('string'), access: opt('string'), days: opt('string'), remove: opt('boolean'), reembed: opt('boolean'), 'no-learn': opt('boolean'), 'as-of': opt('string'), print: opt('boolean'), watch: opt('boolean'), pages: opt('boolean'), sees: opt('boolean'), trigger: opt('string'), tools: opt('string'), also: opt('string', true), memories: opt('boolean'), force: opt('boolean'), reason: opt('string'), names: opt('boolean'), 'dry-run': opt('boolean'), whole: opt('boolean'), needs: opt('string', true), note: opt('string'), weight: opt('string'), 'session-days': opt('string'),
     } });
   } catch (e) { console.error(e.message); process.exit(2); }
@@ -171,7 +172,7 @@ async function main() {
     }
     case 'bring': {
       const b = await import('./bring.js');
-      if (args[0] === 'sessions') { const r = await b.bringSessions(m, { project: o.all ? undefined : bank, max: +(o.max ?? 200) }); return out(r, `${r.sessions} sessions read, ${r.memories} memories kept.${o.all ? ` Banks: ${r.banks.join(', ')}` : ' Add --all for every project on this machine.'}`); }
+      if (args[0] === 'sessions') { const r = await b.bringSessions(m, { project: o.all ? undefined : bank, max: +(o.max ?? 200) }); return out(r, `${r.sessions} sessions read${r.sessions ? ` (${Object.entries(r.agents).map(([a, n]) => `${a} ${n}`).join(', ')})` : ''}, ${r.memories} memories kept.${o.all ? ` Banks: ${r.banks.join(', ')}` : ' Add --all for every project on this machine.'}`); }
       if (o.trusted) needPerson('vouching for a file');
       if (args[0] === 'hindsight') { const r = await b.bringHindsight(m, bank, args[1], args[2], { token: o['key-env'] ? process.env[o['key-env']] : undefined, trusted: o.trusted }); return out(r, `${r.memories} memories brought over${r.held ? `, ${r.held} held back` : ''}.`); }
       if (args[0] === 'claude-mem') { const r = await b.bringClaudeMem(m, bank, { file: args[1], project: o.name }); return out(r, `${r.memories} memories brought over from ${r.projects.join(', ') || 'no project'}.`); }
@@ -184,6 +185,8 @@ async function main() {
     case 'profile': { const r = await m.profile(bank); return out(r, `Lasting\n${table(r.lasting, '  nothing yet')}\n\nRecent\n${table(r.recent, '  nothing yet')}`); }
     case 'tags': { const r = m.tags(bank, { q: args[0] }); return out(r, r.map((t) => `${String(t.count).padStart(4)}  ${t.tag}`).join('\n') || 'No tags.'); }
     case 'review': { const r = m.review(bank); return out(r, r.items.map((x) => `${x.why.padEnd(13)} ${row(x)}${x.other ? `\n${' '.repeat(14)}${x.other.source} says: ${x.other.text}  (knot accept ${x.id} | knot confirm ${x.id})` : ''}${x.files ? `\n${' '.repeat(14)}gone: ${x.files.join(', ')}` : ''}`).join('\n') || 'Nothing needs you.'); }
+    case 'pause': { const r = m.pause(bank, { hours: o.hours ? +o.hours : undefined, notes: !o.all }); return out(r, `Off the record${r.until ? ` until ${r.until.slice(0, 16).replace('T', ' ')} UTC` : ''}. Nothing agents do here is saved${r.notes ? '' : ', and they are shown nothing'}. Turn it back on with: knot resume`); }
+    case 'resume': needPerson('turning saving back on'); m.resume(bank); return out(m.offRecord(bank), 'Saving is back on. What happened in between stays unsaved.');
     case 'retire': return out(m.retire(bank, args, { reason: o.reason }), 'Set aside. Bring it back with: knot restore <id>');
     case 'restore': needPerson('bringing a memory back'); return out(m.restore(bank, args));
     case 'retired': { const r = m.retired(bank); return out(r, r.map((x) => `${row(x)}${x.reason ? `\n              because: ${x.reason}` : ''}`).join('\n') || 'Nothing is set aside.'); }

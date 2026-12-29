@@ -6,14 +6,14 @@ export const textOf = (c) => (typeof c === 'string' ? c : Array.isArray(c) ? c.f
 async function before(memory, bank, messages, opts) {
   const last = [...messages].reverse().find((m) => m.role === 'user');
   const q = textOf(last?.content);
-  if (!q) return { q, block: '' };
+  if (!q || !memory.offRecord(bank).notes) return { q, block: '' };
   try {
     const r = await memory.recall(bank, q, { maxTokens: opts.maxTokens ?? 1000, minTrust: opts.minTrust ?? 'agent' });
     return { q, block: r.memories.length ? envelope(r.memories) : '' };
   } catch (e) { if (e.status === 404) return { q, block: '' }; throw e; }
 }
 async function after(memory, bank, q, answer, opts) {
-  if (opts.retain === false) return;
+  if (opts.retain === false || memory.offRecord(bank).on) return;
   if (q) await memory.retain(bank, { content: q, source: 'user', context: 'conversation' });
   if (answer) await memory.retain(bank, { content: answer, source: 'agent', context: 'conversation' });
 }

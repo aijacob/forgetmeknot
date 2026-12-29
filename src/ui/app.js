@@ -1,5 +1,5 @@
 // The shell: sign in, navigation, the side panel and the command palette.
-import { act, add, api, ask, btn, count, dialog, field, flower, get, h, icon, keep, menu, num, S, say, $ } from './core.js';
+import { act, add, api, ask, btn, count, dialog, field, flower, get, h, icon, keep, menu, num, post, S, say, $ } from './core.js';
 import { compose, inspectMemory, inspectName, memoryRow, VIEWS } from './views.js';
 
 const app = $('#app');
@@ -104,6 +104,9 @@ export async function render({ quiet } = {}) {
   if (current !== token) { off?.(); return; }
   if (quiet) cleanup?.();
   const top = quiet ? main.scrollTop : 0;
+  const quietNow = await get('/pause').catch(() => null);
+  if (current !== token) { off?.(); return; }
+  if (quietNow?.on) page.prepend(h('div.note', { role: 'status' }, h('p', null, h('b', null, 'Off the record'), `${quietNow.until ? ` until ${new Date(quietNow.until).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}. Nothing agents do here is saved.`), S.admin && btn('Save again', act(async () => { await post('/pause', { on: false }); say('Saving is back on'); render({ quiet: true }); }))));
   main.replaceChildren(page);
   main.scrollTop = top;
   cleanup = off;

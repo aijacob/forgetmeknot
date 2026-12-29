@@ -6,6 +6,7 @@ import { clean, inspect, redact, TRUST } from './defense.js';
 import { present } from './engine.js';
 
 import { meaning } from './meaning.js';
+import { moved } from './project.js';
 import { fold, terms } from './text.js';
 import { isoDay } from './time.js';
 
@@ -193,6 +194,36 @@ export const more = {
     }
     if (n) this.store.setSide(bank, 'use', use);
     return n;
+  },
+
+  // ---- off the record ----
+  /** While this is on nothing an agent does is saved. With notes: false it is shown nothing either. */
+  pause(bank, { hours, notes = true } = {}) {
+    if (hours !== undefined && !(hours > 0 && hours <= 720)) throw new Error('hours must be between 0 and 720');
+    this.ensure(bank);
+    this.resume(bank, { quiet: true });
+    const q = this.store.getSide(bank, 'quiet') ?? [], now = Date.now();
+    this.store.setSide(bank, 'quiet', [...q, { from: now, to: hours ? now + hours * 36e5 : null, notes: notes !== false }].slice(-200));
+    this.store.audit('pause', { bank: this.need(bank).bank.id });
+    return this.offRecord(bank);
+  },
+  resume(bank, { quiet = false } = {}) {
+    const now = Date.now(), q = this.store.getSide(bank, 'quiet') ?? [];
+    if (q.some((w) => w.to === null || w.to > now)) { this.store.setSide(bank, 'quiet', q.map((w) => (w.to === null || w.to > now ? { ...w, to: now } : w))); if (!quiet) this.store.audit('resume', { bank: this.need(bank).bank.id }); }
+    return this.offRecord(bank);
+  },
+  offRecord(bank, at = Date.now()) {
+    const w = this.store.bankRow(bank) && (this.store.getSide(bank, 'quiet') ?? []).find((x) => at >= x.from && (x.to === null || at < x.to));
+    return w ? { on: true, notes: w.notes, since: new Date(w.from).toISOString(), until: w.to ? new Date(w.to).toISOString() : null } : { on: false, notes: true };
+  },
+
+  // ---- has the code moved on? ----
+  /** Marks notes that name a file which changed, or went away, after the note was written. */
+  checkMoved(bank, memories, root = this.need(bank).bank.root) {
+    if (!root || !memories.length || !fs.existsSync(root)) return memories;
+    const state = this.need(bank);
+    const m = moved(root, memories.map((x) => ({ id: x.id, text: x.text, at: new Date(state.records.get(x.id)?.at ?? NaN).getTime() ? new Date(state.records.get(x.id).at).toISOString() : x.date })));
+    return memories.map((x) => (m.has(x.id) ? { ...x, moved: m.get(x.id) } : x));
   },
 
   // ---- models in use: what was sent where, never the text itself ----

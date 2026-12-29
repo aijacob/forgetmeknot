@@ -35,11 +35,51 @@ export function projectBank(cwd) {
 
 // Settings inside a cloned repo can make git run programs. These flags switch those off.
 const SAFE = ['-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'core.hooksPath=/dev/null', '-c', 'core.pager=cat', '-c', 'core.sshCommand=false', '-c', 'protocol.allow=never', '--no-pager'];
-const git = (root, args) => execFileSync('git', [...SAFE, ...args], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, timeout: 60_000, stdio: ['ignore', 'pipe', 'ignore'], env: { PATH: process.env.PATH, HOME: process.env.HOME, SystemRoot: process.env.SystemRoot, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' } });
+const git = (root, args, { timeout = 60_000 } = {}) => execFileSync('git', [...SAFE, ...args], { cwd: root, encoding: 'utf8', maxBuffer: 64 << 20, timeout, stdio: ['ignore', 'pipe', 'ignore'], env: { PATH: process.env.PATH, HOME: process.env.HOME, SystemRoot: process.env.SystemRoot, GIT_TERMINAL_PROMPT: '0', GIT_OPTIONAL_LOCKS: '0', GIT_NO_LAZY_FETCH: '1' } });
 export function commits(root, max = 300) {
   const out = git(root, ['log', `--max-count=${Math.min(Math.max(1, +max || 300), 5000)}`, '--no-merges', '--no-show-signature', '--no-color', '--name-only', '--format=%x1e%H%x1f%cI%x1f%s%x1f%b%x1f']);
   return out.split('\x1e').map((r) => r.trim().split('\x1f')).filter((r) => r.length >= 3)
     .map(([hash, date, subject, body = '', files = '']) => ({ hash, date, files: files.split('\n').map((f) => f.trim()).filter(Boolean), text: `${subject}\n${body.replace(/^(?:Signed-off-by|Co-authored-by|Change-Id|Reviewed-by):.*$/gim, '')}`.trim() }));
+}
+
+const FILE = /(?<![\w@/.-])(?:\.\/)?((?:[\w@.-]+\/)*[\w@-][\w@.-]*\.[A-Za-z][A-Za-z0-9]{0,6})(?![\w/])/g;
+/**
+ * Has the code moved on since these notes were written? Returns id -> { changed: [...], gone: [...] } for the files a note names.
+ * Only names that stand in the note itself are given back, so a file name chosen by the repo cannot smuggle text in.
+ */
+export function moved(root, memories) {
+  const out = new Map(), want = new Map();
+  try {
+    let oldest = Infinity;
+    for (const m of memories.slice(0, 40)) {
+      const names = [...new Set([...m.text.matchAll(FILE)].map((x) => x[1]).filter((f) => f.length < 160 && /[A-Za-z]/.test(f)))].slice(0, 6);
+      const at = Date.parse(m.at ?? m.date);
+      if (names.length && Number.isFinite(at)) { want.set(m.id, { names, at }); oldest = Math.min(oldest, at); }
+    }
+    if (!want.size) return out;
+    const quick = { timeout: 1500 };
+    const files = git(root, ['ls-files', '-z'], quick).split('\0').filter(Boolean), by = new Map();
+    for (const f of files) { const b = f.split('/').at(-1); by.set(b, by.has(b) ? null : f); }
+    const all = new Set(files), find = (n) => (all.has(n) ? n : n.includes('/') ? files.filter((f) => f.endsWith(`/${n}`)).slice(0, 2) : by.get(n));
+    const last = new Map(), dropped = new Set();
+    let when = 0;
+    for (const l of git(root, ['log', '--max-count=2000', `--since=${new Date(oldest).toISOString()}`, '--no-show-signature', '--no-color', '--name-status', '--format=%x1e%ct'], quick).split('\n')) {
+      if (l[0] === '\x1e') { when = +l.slice(1) * 1000; continue; }
+      const [how, a, b] = l.split('\t');
+      if (!a) continue;
+      for (const f of b ? [a, b] : [a]) (last.get(f) ?? last.set(f, []).get(f)).push(when);
+      if (how === 'D' || how[0] === 'R') dropped.add(a);
+    }
+    for (const [id, { names, at }] of want) {
+      const changed = [], gone = [];
+      for (const n of names) {
+        const hit = find(n), f = Array.isArray(hit) ? (hit.length === 1 ? hit[0] : null) : hit;
+        if (f) { if ((last.get(f) ?? []).some((t) => t > at + 6e4)) changed.push(n); } else if (hit === undefined || (Array.isArray(hit) && !hit.length)) { if ([...dropped].some((d) => d === n || d.endsWith(`/${n}`))) gone.push(n); }
+      }
+      if (changed.length || gone.length) out.set(id, { ...(changed.length ? { changed } : {}), ...(gone.length ? { gone } : {}) });
+    }
+  } catch { /* no git here, or it took too long: say nothing */ }
+  return out;
 }
 
 // ---- a map of the code, worked out by reading it. Nothing in the project is run. ----

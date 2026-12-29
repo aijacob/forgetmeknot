@@ -40,9 +40,11 @@ knot recap --days 7
 ```
 
 - **Facts and beliefs.** Each line becomes a memory with its names, dates and source. Facts that say the same thing join into one belief that counts its proof and keeps its history. "We now use Fly.io instead of Vercel" marks the older notes about Vercel as outdated.
-- **Search that understands.** Words, meaning, names and dates are searched side by side. Then a small neural network reads the question together with the best candidates and settles the order. All of it runs on your CPU, offline.
+- **Search that understands.** Words, meaning, names and dates are searched side by side. Then a neural network with six attention layers and 22.7 million weights reads the question together with the 32 best candidates and the line before each, and settles the order. All of it runs on your CPU, offline.
 - **The map.** Every person, tool, file and place is a flower. Petals show who the knowledge came from. Ask something and the names behind the answer light up. Drag the time line to see what was known in spring.
-- **At the right moment.** With the plugin, an agent gets notes on a file when it opens that file, and on an error when a command fails. Each note is sent once per session. Notes the agent makes use of stay strong, unused ones fade.
+- **At the right moment.** With the plugin, an agent gets notes on a file when it opens that file, and on an error when a command fails. A note is only offered when the network finds it a real match, and once per session. Notes the agent makes use of stay strong, unused ones fade.
+- **Old notes say so.** When a file changed or disappeared after a note about it was written, the note says that, so an agent looks before it follows it.
+- **Off the record.** `knot pause --hours 2`, or a button in the app. What happens meanwhile is not saved, then or later.
 - **Files.** PDF, Word, Excel, PowerPoint, EPUB, OpenDocument, web pages, text and code are read without extra software. Images and sound need a model you choose.
 - **Conversations.** Past sessions are kept word for word, encrypted, and can be searched and replayed.
 - **Review.** One list of what needs you: text held back, two sources that disagree, notes about files that are gone, memories that are fading, names that may be the same.
@@ -51,7 +53,7 @@ knot recap --days 7
 
 It works without any model. Add one if you like: `knot model ollama llama3.2` keeps it local, and 26 other providers are supported, with a fallback list.
 
-Coming from somewhere else? `knot bring` reads exports from ChatGPT and Claude, a running Hindsight server, a claude-mem database, and any list of memories in JSON.
+`knot bring sessions` learns from the past sessions of Claude, Codex, Gemini CLI, Qwen Code and Copilot CLI already on your machine. Coming from another tool? `knot bring` reads exports from ChatGPT and Claude, a running Hindsight server, a claude-mem database, and any list of memories in JSON.
 
 ![The map after a question: the names behind the answer light up and the ties between them are drawn](assets/map-dark.png)
 
@@ -86,30 +88,33 @@ The full list is in [docs/threat-model.md](docs/threat-model.md). This has not h
 
 ## Numbers
 
-Both tests ask one thing: does search return the place where the answer is written? No outside model was used, so the cost is zero.
+Both tests ask one thing: does search return the place where the answer is written? No outside model was used, so the cost is zero. The ranking learned from other questions than the ones counted here.
 
-**LoCoMo**, 1,536 questions about long conversations. Share of the marked evidence lines that come back:
+**LoCoMo**, 776 questions about five long conversations. Share of the marked evidence lines that come back:
 
 | | in the top 5 | top 10 | top 20 |
 |---|---|---|---|
-| All questions | 63.9% | 72.2% | 78.8% |
-| Single fact | 73.6% | 82.6% | 89.1% |
-| About time | 74.0% | 79.9% | 83.8% |
-| Several facts together | 34.6% | 44.2% | 53.6% |
-| Open-ended | 29.3% | 37.2% | 43.8% |
-| *All, words only* | *60.3%* | *68.5%* | *76.0%* |
+| All questions | 75.1% | 80.5% | 83.8% |
+| Single fact | 90.2% | 93.3% | 94.3% |
+| About time | 70.7% | 78.7% | 81.5% |
+| Several facts together | 45.9% | 54.2% | 63.7% |
+| Open-ended | 42.1% | 50.6% | 57.2% |
+| *All, without the network* | *68.7%* | *77.3%* | *82.5%* |
+| *All, words only* | *64.4%* | *70.2%* | *76.2%* |
 
-**LongMemEval-S**, 470 questions, each over about 50 past sessions. Share of questions where the right session comes back:
+**LongMemEval-S**, 376 questions, each over about 50 past sessions. Share of questions where the right session comes back:
 
-| | in the top 5 | top 10 |
-|---|---|---|
-| At least one right session | 98.7% | 99.8% |
-| Every right session | 89.4% | 94.9% |
-| *At least one, words only* | *97.7%* | *98.9%* |
+| | first | in the top 5 | top 10 |
+|---|---|---|---|
+| At least one right session | 92.6% | 99.7% | 99.7% |
+| Every right session | | 91.0% | 95.5% |
+| *At least one, words only* | *88.8%* | *98.4%* | *99.5%* |
 
-Questions that need several facts at once are the weak spot, and so are questions that share no word and little meaning with the note that answers them. **This is retrieval, not the question-answering accuracy other memory tools publish, so please do not put the numbers side by side.** Run them yourself: `bench/`.
+**Keeping quiet.** Of 195 questions put to the wrong memory, none led to a note being offered to the agent. Put to the right one, 92% did.
 
-Speed on a small cloud machine, with the network on: about 0.1 s for a search at 1,000 or 10,000 memories, 0.2 s at 50,000. The hooks skip the network and take 7 to 100 ms. The first search after a start takes 0.2 s at 1,000 memories, 0.7 s at 10,000 and 4 s at 50,000, because the index is rebuilt in memory each time and never written to disk. Past 50,000 memories in one bank, use something else. The package is 12 MB, nearly all of it the two models.
+Questions that need several facts at once are still the weak spot. **This is retrieval, not the question-answering accuracy other memory tools publish, so please do not put the numbers side by side.** How it was measured, and what was tried and dropped, is in [docs/benchmarks.md](docs/benchmarks.md). Run it yourself: `bench/`.
+
+Speed on a small cloud machine with two slow cores: a search takes 0.5 to 0.6 s with the network on Node 24, 0.9 to 1 s on Node 22, and 10 to 120 ms without it. It uses up to four cores, so an ordinary laptop should be quicker. The hook that offers notes takes about 0.2 s. The first search after a start adds 0.2 s at 1,000 memories, 0.7 s at 10,000 and 4 s at 50,000, because the index is rebuilt in memory each time and never written to disk. Past 50,000 memories in one bank, use something else. The package is about 30 MB, nearly all of it the two models.
 
 ## Use it from code
 

@@ -64,7 +64,7 @@ test('built-in meaning: finds what shares no word, on this machine', async () =>
   const r = await f.m.recall('a', 'which pet does the child have');
   assert.match(r.memories[0].text, /puppy/);
   const v = meaning('hello world'); assert.equal(v.length, 256); assert.ok(Math.abs(v.reduce((n, x) => n + x * x, 0) - 1) < 1e-3);
-  const [good, bad] = rerank('when does the harbour gate open', ['The harbour gate opens at six in the morning.', 'Blue paint dries slowly.']);
+  const [good, bad] = rerank('when does the harbour gate open', [{ text: 'The harbour gate opens at six in the morning.' }, { text: 'Blue paint dries slowly.' }]);
   assert.ok(good > bad + 3);
   f.m.close(); f.done();
 });

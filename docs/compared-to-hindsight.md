@@ -38,7 +38,7 @@ Written after reading Hindsight's source code as of 28 December 2026: its search
 
 ## Only here
 
-Trust levels, quarantine, encryption, tamper checks, forgetting that lasts and reaches conversations, a map with a time line, one review list, tasks between sessions, recaps, notes when a command fails, credit for notes that helped, two-way sharing through one encrypted file, folder and vault sync, imports from other memory tools.
+Trust levels, quarantine, encryption, tamper checks, forgetting that lasts and reaches conversations, a map with a time line, one review list, notes that say when the code behind them changed, going off the record, tasks between sessions, recaps, notes when a command fails, credit for notes that helped, two-way sharing through one encrypted file, folder and vault sync, imports from other memory tools.
 
 ## Only there
 
@@ -54,8 +54,8 @@ Trust levels, quarantine, encryption, tamper checks, forgetting that lasts and r
 
 ## Tried and left out
 
-Hindsight steps from the best hits to similar and causally linked facts. The same idea was built here and measured on LoCoMo: 61.8% of evidence in the top 5 with it, 62.1% without, and no change at 10. It was removed. Cause and effect is shown on the memory instead.
+Hindsight steps from the best hits to similar and causally linked facts. That was built here too and did not help. See [benchmarks.md](benchmarks.md) for this and other ideas that were measured and dropped.
 
 ## Ideas taken from others
 
-Reading the source of other projects shaped several parts. No code was copied. Validity over time comes from Graphiti, links between notes and folder sync from Basic Memory, notes on opening a file and `<private>` tags from claude-mem, tasks and strength from agentmemory, a profile call from Supermemory, and keeping conversations word for word from MemPalace.
+Reading the source of other projects shaped several parts. No code was copied. Validity over time comes from Graphiti, links between notes and folder sync from Basic Memory, notes on opening a file and `<private>` tags from claude-mem, tasks and strength from agentmemory, a profile call from Supermemory, and keeping conversations word for word from MemPalace. Reading the past sessions of several agents comes from deja-vu, whose notes on session formats were a great help, and going off the record from Glen. Warning about changed files answers a finding of [MemDev-Bench](https://arxiv.org/abs/2610.27524): agents tend to follow old notes without checking them.

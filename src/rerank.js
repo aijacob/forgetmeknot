@@ -1,99 +1,102 @@
-// A small transformer that reads the question and one memory together and says how well they fit.
-// Two attention layers, 4.4 million weights, run here on the CPU through a 337-byte WebAssembly core. Nothing leaves the machine.
-// Model: ms-marco-TinyBERT-L2-v2 by the Sentence Transformers team (Apache-2.0), shrunk to 8-bit numbers.
+// A transformer that reads the question and one memory together, with the line before it, and says how well they fit.
+// Six attention layers, 22.7 million weights, run on this machine's processor through a small WebAssembly core. Nothing leaves the machine.
+// Model: ms-marco-MiniLM-L6-v2 by the Sentence Transformers team (Apache-2.0), shrunk to 8-bit numbers. Core: tools/net.c.
 import fs from 'node:fs';
+import os from 'node:os';
+import { Worker } from 'node:worker_threads';
 import { readModel } from './meaning.js';
 import { WordPiece } from './wordpiece.js';
 
-const MAX = 160;
+const MAX = 256, BATCH = 64;
+/** One thread's view of the network. Each thread gets its own stack and work space; the weights are shared. */
+export function reader({ module, memory, at }, slot) {
+  const { read, __stack_pointer: stack } = new WebAssembly.Instance(module, { env: { memory } }).exports;
+  if (slot) stack.value = at.stacks + slot * 8192;
+  const ctl = new Int32Array(memory.buffer, at.ctl, 4), lens = new Int32Array(memory.buffer, at.lens, BATCH * 2), out = new Float32Array(memory.buffer, at.out, BATCH);
+  // ctl[0] holds batch number, item count and next item in one word, so an item is handed out exactly once.
+  return () => {
+    for (;;) {
+      const v = Atomics.load(ctl, 0), i = v & 255;
+      if (i >= ((v >> 8) & 255)) return;
+      if (Atomics.compareExchange(ctl, 0, v, v + 1) !== v) continue;
+      out[i] = read(at.net, at.ids + i * MAX * 4, lens[i * 2], lens[i * 2 + 1], at.work + slot * at.room);
+      Atomics.add(ctl, 1, 1);
+      Atomics.notify(ctl, 1);
+    }
+  };
+}
+
 let net;
 function load() {
   if (net) return net;
   const { head, data, start } = readModel('rerank');
   const { dim, layers, heads, ff } = head;
-  const { mem, mm } = new WebAssembly.Instance(new WebAssembly.Module(fs.readFileSync(new URL('../models/kernel.wasm', import.meta.url)))).exports;
-  let top = 64;
-  const claim = (n) => { const at = top; top = (top + n * 4 + 63) & ~63; const need = Math.ceil((top - mem.buffer.byteLength) / 65536); if (need > 0) mem.grow(need); return at; };
+  const threads = Math.max(1, Math.min(+process.env.FORGETMEKNOT_THREADS || Math.min(4, os.availableParallelism()), 8));
+  const memory = new WebAssembly.Memory({ initial: Math.ceil((data.length * 1.05 + threads * 6e6 + 4e6) / 65536), maximum: 4096, shared: true });
+  const module = new WebAssembly.Module(fs.readFileSync(new URL('../models/net.wasm', import.meta.url)));
+  const { sums, room, __heap_base: base } = new WebAssembly.Instance(module, { env: { memory } }).exports;
+  let top = (base.value + 63) & ~63, from = start;
+  const claim = (n) => { const p = top; top = (top + n + 63) & ~63; return p; };
+  const copy = (n) => { const p = claim(n); new Uint8Array(memory.buffer, p, n).set(data.subarray(from, from + n)); from += n; return p; };
   const T = {};
-  let at = start;
-  const floats = (n) => { const f = new Float32Array(data.buffer.slice(data.byteOffset + at, data.byteOffset + at + n * 4)); at += n * 4; return f; };
   for (const { k, shape, eight } of head.tensors) {
     const cols = shape.at(-1), size = shape.reduce((a, b) => a * b, 1);
-    if (!eight) { T[k] = floats(size); continue; }
-    const scale = floats(size / cols), q = new Int8Array(data.buffer, data.byteOffset + at, size);
-    at += size;
-    if (k.includes('word_embeddings')) { T[k] = { scale, q }; continue; } // looked up as needed, kept small
-    const f = new Float32Array(size);
-    for (let i = 0; i < size; i++) f[i] = q[i] * scale[(i / cols) | 0];
-    T[k] = f;
+    T[k] = eight ? { scale: copy((size / cols) * 4), w: copy(size), m: size / cols, d: cols } : { w: copy(size * 4) };
   }
-  const put = (f) => { const p = claim(f.length); new Float32Array(mem.buffer, p, f.length).set(f); return p; };
-  const dense = (name, m, d) => ({ w: put(T[`${name}.weight`]), b: put(T[`${name}.bias`]), m, d });
-  const L = Array.from({ length: layers }, (_, i) => { const p = `encoder.layer.${i}.`; return {
-    q: dense(`${p}attention.self.query`, dim, dim), k: dense(`${p}attention.self.key`, dim, dim), v: dense(`${p}attention.self.value`, dim, dim), o: dense(`${p}attention.output.dense`, dim, dim),
-    n1: [T[`${p}attention.output.LayerNorm.weight`], T[`${p}attention.output.LayerNorm.bias`]], up: dense(`${p}intermediate.dense`, ff, dim), down: dense(`${p}output.dense`, dim, ff), n2: [T[`${p}output.LayerNorm.weight`], T[`${p}output.LayerNorm.bias`]] }; });
-  const buf = Object.fromEntries(['x', 'q', 'k', 'v', 'c', 'h'].map((n) => [n, claim(MAX * dim)]));
-  buf.f = claim(MAX * ff); buf.kt = claim(MAX * dim); buf.s = claim(MAX * MAX); buf.vt = claim(MAX * dim * 2); buf.zero = claim(Math.max(ff, MAX));
-  net = { head, dim, heads, ff, L, T, mem, mm, buf, tok: new WordPiece(head.vocab), pool: dense('pooler.dense', dim, dim), f32: new Float32Array(mem.buffer) };
+  // The few small tables are plain numbers in the core, so they are widened here.
+  const plain = (k) => { const { scale, w, m, d } = T[k], p = claim(m * d * 4), f = new Float32Array(memory.buffer, p, m * d), q = new Int8Array(memory.buffer, w, m * d), s = new Float32Array(memory.buffer, scale, m); for (let i = 0; i < f.length; i++) f[i] = q[i] * s[(i / d) | 0]; return p; };
+  const table = [dim, heads, ff, layers], dense = [];
+  const add = (k) => { const t = T[`${k}.weight`]; dense.push(table.length); table.push(t.w, t.scale, T[`${k}.bias`].w, claim(t.m * 4), t.m, t.d); };
+  const norm = (k) => table.push(T[`${k}.weight`].w, T[`${k}.bias`].w);
+  const words = T['embeddings.word_embeddings.weight'];
+  table.push(words.w, words.scale, plain('embeddings.position_embeddings.weight'), plain('embeddings.token_type_embeddings.weight'));
+  norm('embeddings.LayerNorm');
+  add('pooler.dense');
+  table.push(plain('classifier.weight'), T['classifier.bias'].w);
+  for (let i = 0; i < layers; i++) {
+    const l = `encoder.layer.${i}.`;
+    for (const k of ['attention.self.query', 'attention.self.key', 'attention.self.value', 'attention.output.dense', 'intermediate.dense', 'output.dense']) add(l + k);
+    norm(`${l}attention.output.LayerNorm`); norm(`${l}output.LayerNorm`);
+  }
+  const at = { net: claim(table.length * 4), ctl: claim(16), lens: claim(BATCH * 8), out: claim(BATCH * 4), ids: claim(BATCH * MAX * 4) };
+  new Int32Array(memory.buffer, at.net, table.length).set(table);
+  for (const o of dense) sums(at.net + o * 4);
+  at.room = (room(at.net, MAX) + 63) & ~63;
+  at.stacks = claim(8192 * (threads + 1));
+  at.work = claim(at.room * threads);
+  const shared = { module, memory, at };
+  net = { tok: new WordPiece(head.vocab), at, memory, run: reader(shared, 0), ctl: new Int32Array(memory.buffer, at.ctl, 4), batch: 0, helpers: [] };
+  for (let slot = 1; slot < threads; slot++) {
+    try {
+      const w = new Worker(new URL('./reader.js', import.meta.url), { workerData: { ...shared, slot }, stdin: false, env: {}, resourceLimits: { maxOldGenerationSizeMb: 32 } });
+      w.on('error', () => {}); w.unref();
+      net.helpers.push(w);
+    } catch { break; } // fewer threads, same answers
+  }
   return net;
 }
 
-function norm(f, at, n, dim, [w, b]) {
-  for (let r = 0; r < n; r++) {
-    const o = at + r * dim;
-    let m = 0, s = 0;
-    for (let i = 0; i < dim; i++) m += f[o + i];
-    m /= dim;
-    for (let i = 0; i < dim; i++) { const d = f[o + i] - m; s += d * d; }
-    const k = 1 / Math.sqrt(s / dim + 1e-12);
-    for (let i = 0; i < dim; i++) f[o + i] = (f[o + i] - m) * k * w[i] + b[i];
+/** One score per item { text, before }. Higher fits the question better: above 0 it usually answers it. */
+export function rerank(question, items) {
+  const n = load(), { tok, at, memory, ctl } = n;
+  const q = tok.encode(question, 64), scores = [];
+  for (let from = 0; from < items.length; from += BATCH) {
+    const part = items.slice(from, from + BATCH);
+    const ids = new Int32Array(memory.buffer, at.ids, BATCH * MAX), lens = new Int32Array(memory.buffer, at.lens, BATCH * 2), out = new Float32Array(memory.buffer, at.out, BATCH);
+    part.forEach((it, i) => {
+      const room = MAX - 3 - q.length, own = tok.encode(it.text, room), left = Math.min(room - own.length, 110);
+      const before = it.before && left > 8 ? tok.encode(it.before.slice(-600)).slice(-left) : [];
+      const all = [tok.cls, ...q, tok.sep, ...before, ...own, tok.sep];
+      ids.set(all, i * MAX); lens[i * 2] = all.length; lens[i * 2 + 1] = q.length + 2;
+    });
+    Atomics.store(ctl, 1, 0);
+    n.batch = (n.batch + 1) & 0x7fff;
+    Atomics.store(ctl, 0, (n.batch << 16) | (part.length << 8));
+    Atomics.add(ctl, 2, 1); Atomics.notify(ctl, 2);
+    n.run();
+    for (let d; (d = Atomics.load(ctl, 1)) < part.length;) if (Atomics.wait(ctl, 1, d, 10_000) === 'timed-out') throw new Error('the reranker stopped answering');
+    for (let i = 0; i < part.length; i++) scores.push(out[i]);
+    ids.fill(0); // the text does not stay behind
   }
-}
-// gelu(x), from a table: fine enough that scores match the original to about three decimals
-const G = new Float32Array(16385);
-for (let i = 0; i <= 16384; i++) { const x = i / 1024 - 8, t = 1 / (1 + 0.3275911 * Math.abs(x) / Math.SQRT2), e = 1 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * Math.exp(-x * x / 2); G[i] = x * 0.5 * (1 + Math.sign(x) * e); }
-const gelu = (x) => (x >= 8 ? x : x <= -8 ? 0 : G[((x + 8) * 1024 + 0.5) | 0]);
-
-function forward(ids, split) {
-  const { dim, heads, ff, L, T, mm, buf, pool, f32: f } = net;
-  const n = ids.length, X = buf.x >> 2, we = T['embeddings.word_embeddings.weight'], pe = T['embeddings.position_embeddings.weight'], te = T['embeddings.token_type_embeddings.weight'];
-  for (let r = 0; r < n; r++) { const s = we.scale[ids[r]], e = ids[r] * dim, t = (r >= split ? 1 : 0) * dim; for (let i = 0; i < dim; i++) f[X + r * dim + i] = we.q[e + i] * s + pe[r * dim + i] + te[t + i]; }
-  norm(f, X, n, dim, [T['embeddings.LayerNorm.weight'], T['embeddings.LayerNorm.bias']]);
-  const run = (a, d, out) => mm(a, n, d.w, d.m, d.d, d.b, out);
-  const hd = dim / heads, root = 1 / Math.sqrt(hd), Q = buf.q >> 2, K = buf.k >> 2, V = buf.v >> 2, C = buf.c >> 2, H = buf.h >> 2, F = buf.f >> 2;
-  for (const l of L) {
-    run(buf.x, l.q, buf.q); run(buf.x, l.k, buf.k); run(buf.x, l.v, buf.v);
-    for (let h = 0; h < heads; h++) {
-      const o = h * hd;
-      for (let r = 0; r < n; r++) {
-        const row = new Float32Array(n);
-        let top = -Infinity;
-        for (let c = 0; c < n; c++) { let s = 0; const a = Q + r * dim + o, b = K + c * dim + o; for (let i = 0; i < hd; i++) s += f[a + i] * f[b + i]; row[c] = s * root; if (row[c] > top) top = row[c]; }
-        let sum = 0;
-        for (let c = 0; c < n; c++) sum += (row[c] = Math.exp(row[c] - top));
-        const out = C + r * dim + o;
-        for (let i = 0; i < hd; i++) f[out + i] = 0;
-        for (let c = 0; c < n; c++) { const p = row[c] / sum; if (p < 1e-7) continue; const v = V + c * dim + o; for (let i = 0; i < hd; i++) f[out + i] += p * f[v + i]; }
-      }
-    }
-    run(buf.c, l.o, buf.h);
-    for (let i = 0; i < n * dim; i++) f[X + i] += f[H + i];
-    norm(f, X, n, dim, l.n1);
-    run(buf.x, l.up, buf.f);
-    for (let i = 0; i < n * ff; i++) f[F + i] = gelu(f[F + i]);
-    run(buf.f, l.down, buf.h);
-    for (let i = 0; i < n * dim; i++) f[X + i] += f[H + i];
-    norm(f, X, n, dim, l.n2);
-  }
-  mm(buf.x, 1, pool.w, pool.m, pool.d, pool.b, buf.h);
-  let y = T['classifier.bias'][0];
-  for (let i = 0; i < dim; i++) y += Math.tanh(f[H + i]) * T['classifier.weight'][i];
-  return y;
-}
-
-/** One score per text. Higher fits the question better. */
-export function rerank(question, texts) {
-  const { tok } = load();
-  const q = tok.encode(question, 48);
-  return texts.map((t) => forward([tok.cls, ...q, tok.sep, ...tok.encode(t, MAX - 3 - q.length), tok.sep], q.length + 2));
+  return scores;
 }

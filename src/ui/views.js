@@ -42,6 +42,7 @@ export async function inspectMemory(id) {
       m.retired && S.admin && btn('Bring back', act(async () => { await post('/restore', { ids: [id] }); say('Back in use'); again(); }), { icon: 'refresh', kind: 'primary' }),
       btn('Forget', () => ask('Forget this memory?', 'It is deleted for good, together with everything that was worked out from it.', 'Forget', async () => { await post('/forget', { ids: [id] }); closeSide(); say('Forgotten'); refresh(); }), { icon: 'trash' })),
     m.retired && h('p.gap', null, `Set aside on ${date(m.retired.at)}${m.retired.reason ? `: ${m.retired.reason}` : ''}. Agents do not see it.`),
+    m.moved && h('p.gap', null, [m.moved.changed && `${m.moved.changed.join(', ')} changed after this was written.`, m.moved.gone && `${m.moved.gone.join(', ')} no longer exists.`].filter(Boolean).join(' '), ' Check that it still holds.'),
     m.reasons?.length > 0 && h('section', null, h('h3', null, 'Cause and effect'), h('ol.trail', null, m.reasons.map((x) => h('li', null, icon('link', 14), h('div', null, h('button.link', { type: 'button', onclick: () => inspectMemory(x.id) }, rich(x.text)), h('p.meta', null, x.how === 'reason' ? 'gives the reason' : 'came first')))))),
     d && h('section.split', null, h('h3', null, 'Two sources disagree'), h('blockquote', null, rich(d.quote)), h('p.meta', null, `${WHO[SOURCES[3 - d.trust]] ?? 'Another source'}, ${date(d.at)}`), S.admin && h('div.actions', null, btn('Keep mine', act(async () => { await post(`/memories/${id}/confirm`); again(); })), btn('Take the other', act(async () => { await post(`/memories/${id}/accept`); again(); })))),
     names,
@@ -200,7 +201,7 @@ export const VIEWS = {
       e?.preventDefault();
       if (!q.value.trim()) { map.light(null); note.textContent = ''; return; }
       const r = await post('/recall', { query: q.value, limit: 8, include: ['names'] });
-      r.memories = r.memories.filter((m) => m.score >= r.memories[0].score * 0.45);
+      r.memories = r.memories.filter((m) => m.score >= Math.min(0.3, r.memories[0].score * 0.25));
       const ids = idsOf(r.memories, g);
       map.light(ids.length ? ids : null);
       note.textContent = ids.length ? `${count(ids.length, 'name')} behind the closest ${count(r.memories.length, 'memory', 'memories')}` : 'Nothing on the map answers that';
@@ -257,7 +258,7 @@ export const VIEWS = {
       answer.replaceChildren(h('p.second.wait', null, 'Looking'));
       const past = day.value || undefined;
       const [r, f] = await Promise.all([post('/recall', { query: text, trace: true, include: ['names'], limit: 12, asOf: past, includeExternal: out.checked }), past ? null : post('/reflect', { query: text, includeExternal: out.checked })]);
-      r.memories = r.memories.filter((m) => m.score >= r.memories[0].score * 0.42);
+      r.memories = r.memories.filter((m) => m.score >= Math.min(0.3, r.memories[0].score * 0.25));
       if (!r.memories.length) { beside.hidden = true; answer.replaceChildren(empty('Nothing about that yet', r.hidden.external ? `${count(r.hidden.external, 'match', 'matches')} from outside text left out. Tick "Include outside text" to see them.` : null)); return; }
       const cite = (id) => { const i = r.memories.findIndex((m) => m.id === id); return i < 0 ? null : i + 1; };
       answer.replaceChildren(...[
@@ -405,6 +406,7 @@ export const VIEWS = {
       part('Judgement', 'How a model should read these memories', slide('skepticism', 'Doubt', 'Trusting', 'Skeptical'), slide('literalism', 'Reading', 'Between the lines', 'To the letter'), slide('empathy', 'Tone', 'Matter of fact', 'Warm')),
       part('When a secret turns up', 'Keys, tokens and passwords are never stored either way', field('What to do', mode)),
       part('Agents', 'Found on this machine', s.agents.length ? h('ul.agents', null, s.agents.map((a) => h('li', null, h('span', null, a.name), h('small', { class: a.on ? 'good' : '' }, a.on ? 'Connected' : 'Not connected')))) : h('p.second', null, 'No known agent was found'), h('p.meta', null, 'To connect them, run ', h('code', null, 'knot install all'))),
+      part('Off the record', 'For work that should leave no trace. What happens meanwhile is not saved, then or later', h('div.actions', null, [['For an hour', { hours: 1 }], ['For today', { hours: Math.max(1, 24 - new Date().getHours()) }], ['Until I say so', {}]].map(([t, x]) => btn(t, act(async () => { await post('/pause', x); say('Off the record'); render({ quiet: true }); }))))),
       part('Models', 'All optional. Search by meaning is built in and runs on this machine', conn('Answers and extraction', s.model, 'Off', 'knot model <provider> <name>'), conn('Search by meaning', s.embedder, 'Built in', 'knot embedder <provider> <name>'), conn('Sound and video', s.hears, 'Off', 'knot hears <provider> <name>'), conn('Memory for other apps', s.proxy, 'Off', 'knot proxy <provider>')),
       part('Access tokens', 'For programs that use the HTTP API', h('div.table', null, s.tokens.map((t) => h('div.row', null, h('span.grow', null, t.name), h('small', null, { read: 'Can read', write: 'Can write', admin: 'Full access' }[t.access]), h('small', null, t.banks.includes('*') ? 'all banks' : t.banks.join(', ')), h('small', null, t.expires ? `until ${date(t.expires)}` : 'no end date'), btn('Revoke', () => ask('Revoke this token?', 'Whatever uses it stops working at once.', 'Revoke', async () => { await api('DELETE', `/v1/tokens/${t.id}`); render({ quiet: true }); }))))), h('div.actions', null, btn('New token', newToken, { icon: 'plus' }))),
       part('Look', null, field('Colours', theme)),

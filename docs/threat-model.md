@@ -20,6 +20,8 @@ The text of your memories, what an agent does because of them, and the rest of y
 | The same | Hide orders in text people cannot see | Hidden elements are dropped before reading, and web pages always count as outside text |
 | A web address given to the memory | Reach your internal network | https only, private addresses refused after DNS, and every redirect is checked again |
 | Tool output inside a stored conversation | Come back later as a memory | It is kept for reading only. Lines that read like orders are left out of search |
+| Another agent's session file | Turn what a tool printed into a memory | Tool output is never learned from. What an agent said after using a shell or the web counts as project text at most |
+| A file name in a cloned repo | Slip words into the warning about changed files | Only names that already stand in the note are repeated |
 | An app that uses the proxy | Take your provider key | The key stays in this process. The app only has a token for one bank |
 | Someone who can change a shared file | Slip in notes or read them | The file is encrypted and authenticated. What comes in counts as an agent's note at most |
 | A webhook address | Reach your internal network | https only, private addresses refused after DNS, no redirects |

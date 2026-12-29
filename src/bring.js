@@ -5,7 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { READABLE } from './files.js';
 import { projectBank } from './project.js';
-import { readTurns, saveSession } from './hooks.js';
+import { offRecord, readTurns, saveSession } from './hooks.js';
+import { findSessions } from './transcripts.js';
 
 const IGNORE = new Set(['node_modules', '.git', '.obsidian', '.trash', '.DS_Store', 'forgetmeknot']);
 function* walk(root, dir = root, depth = 0) {
@@ -98,21 +99,21 @@ export async function bringIn(memory, bank, text, { trusted = false } = {}) {
 }
 
 /** Reads past sessions of coding agents from this machine and files each one under its own project. */
-export async function bringSessions(memory, { home = os.homedir(), project, max = 200 } = {}) {
-  const root = path.join(home, '.claude', 'projects');
-  const res = { sessions: 0, memories: 0, banks: new Set() };
-  if (!fs.existsSync(root)) return { ...res, banks: [] };
-  const files = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).flatMap((d) => fs.readdirSync(path.join(root, d.name)).filter((f) => f.endsWith('.jsonl')).map((f) => path.join(root, d.name, f)));
-  for (const f of files.map((p) => [fs.statSync(p).mtimeMs, p]).sort((a, b) => b[0] - a[0]).slice(0, max).map((x) => x[1])) {
-    const t = readTurns(f);
+export async function bringSessions(memory, { home = os.homedir(), project, max = 200, env = process.env } = {}) {
+  const res = { sessions: 0, memories: 0, banks: new Set(), agents: {} };
+  for (const { agent, kind, file, id } of findSessions(home, env)) {
+    if (res.sessions >= max) break;
+    let t = readTurns(file, undefined, kind);
     if (!t?.turns.length || !t.cwd || !fs.existsSync(t.cwd)) continue;
     const bank = projectBank(t.cwd);
     if (project && bank !== project) continue;
+    if (memory.store.bankRow(bank)) t = readTurns(file, offRecord(memory, bank), kind);
+    if (!t.turns.length) continue;
     memory.ensure(bank, 'coding');
-    const id = path.basename(f, '.jsonl');
     memory.addTurns(bank, id, t.turns);
     res.memories += (await saveSession(memory, bank, t, id, { at: t.turns[0].at })).stored;
     res.sessions++; res.banks.add(bank);
+    res.agents[agent] = (res.agents[agent] ?? 0) + 1;
   }
   return { ...res, banks: [...res.banks] };
 }

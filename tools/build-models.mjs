@@ -1,12 +1,14 @@
-// Rebuilds models/*.bin and models/kernel.wasm from public sources. Not needed to use the package.
-//   npm i --no-save wabt && node tools/build-models.mjs
+// Rebuilds models/*.bin and models/net.wasm from public sources. Not needed to use the package.
+//   pip install ziglang && node tools/build-models.mjs
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 const OUT = new URL('../models/', import.meta.url);
 const HF = 'https://huggingface.co';
 const SOURCES = {
   meaning: { repo: 'minishlab/potion-base-8M', license: 'MIT' },
-  rerank: { repo: process.env.RERANK ?? 'cross-encoder/ms-marco-TinyBERT-L2-v2', license: 'Apache-2.0' },
+  rerank: { repo: process.env.RERANK ?? 'cross-encoder/ms-marco-MiniLM-L6-v2', license: 'Apache-2.0' },
 };
 const get = async (repo, f) => { const local = process.env.MODELS && `${process.env.MODELS}/${repo.split('/')[1]}/${f}`; if (local && fs.existsSync(local)) return fs.readFileSync(local); const r = await fetch(`${HF}/${repo}/resolve/main/${f}`); if (!r.ok) throw new Error(`${repo}/${f}: ${r.status}`); return Buffer.from(await r.arrayBuffer()); };
 function tensors(b) {
@@ -39,6 +41,6 @@ fs.mkdirSync(OUT, { recursive: true });
   for (const [k, v] of Object.entries(t)) { const eight = v.shape.length > 1; list.push({ k, shape: v.shape, eight }); if (eight) parts.push(...pack(v)); else parts.push(Buffer.from(v.data.buffer)); }
   save('rerank', { source: repo, license, dim: c.hidden_size, layers: c.num_hidden_layers, heads: c.num_attention_heads, ff: c.intermediate_size, tensors: list, vocab: vocabOf(await get(repo, 'tokenizer.json')) }, parts);
 }
-const wabt = await (await import('wabt')).default();
-const mod = wabt.parseWat('kernel.wat', fs.readFileSync(new URL('./kernel.wat', import.meta.url), 'utf8'), { simd: true });
-fs.writeFileSync(new URL('kernel.wasm', OUT), mod.toBinary({}).buffer);
+execFileSync('python3', ['-m', 'ziglang', 'cc', '-target', 'wasm32-freestanding', '-O3', '-mcpu=generic+simd128+relaxed_simd+atomics+bulk_memory+mutable_globals', '-nostdlib',
+  ...['--no-entry', '--import-memory', '--shared-memory', '--max-memory=268435456', '--export=__stack_pointer', '--export=__heap_base', '-z,stack-size=8192', '--strip-all'].map((x) => `-Wl,${x}`),
+  '-o', fileURLToPath(new URL('net.wasm', OUT)), fileURLToPath(new URL('./net.c', import.meta.url))], { stdio: 'inherit' });

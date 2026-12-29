@@ -54,7 +54,7 @@ export async function proxy(memory, bank, kind, body, res, { source, save, heade
   res.on('close', () => up.destroy());
   for await (const c of up) { if (!res.write(c)) await new Promise((r) => { res.once('drain', r); res.once('close', r); }); if (live) reader.push(c.toString()); else if ((size += c.length) < 8 << 20) parts.push(c); }
   res.end();
-  if (!save || up.statusCode !== 200) return;
+  if (!save || up.statusCode !== 200 || memory.offRecord(bank).on) return;
   let answer = reader.text();
   if (!live) { try { const d = JSON.parse(Buffer.concat(parts)); answer = textOf(kind === 'messages' ? d.content : d.choices?.[0]?.message?.content); } catch { /* not JSON */ } }
   if (q) await memory.retain(bank, { content: q, source, context: 'conversation', automatic: true });
