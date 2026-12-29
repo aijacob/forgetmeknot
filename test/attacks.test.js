@@ -458,6 +458,17 @@ test('cli: a script or an agent shell cannot act as the user', () => {
   f.done();
 });
 
+test('races: a database made by another process in the same instant is used, a planted link is not', () => {
+  const f = fresh(); f.m.close();
+  const real = fs.existsSync, db = path.join(f.dirs.data, 'memory.db');
+  fs.existsSync = (p) => (p === db ? false : real(p)); // the other process won just after the look
+  try {
+    f.open().close();
+    if (process.platform !== 'win32') { fs.renameSync(db, `${db}.real`); fs.symlinkSync(`${db}.real`, db); assert.throws(() => f.open(), /symlinked/); }
+  } finally { fs.existsSync = real; }
+  f.done();
+});
+
 test('races: processes that start together share one key and lose nothing', async () => {
   const f = fresh(); f.m.close();
   fs.rmSync(f.dirs.data, { recursive: true }); fs.rmSync(f.dirs.config, { recursive: true });

@@ -3,6 +3,7 @@
 ## 0.2.1
 
 - `knot init` works in a new project that has no commits yet
+- Programs that open a new memory at the same instant no longer get in each other's way
 
 ## 0.2.0
 
