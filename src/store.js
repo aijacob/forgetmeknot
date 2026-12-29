@@ -61,7 +61,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS turns(session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY(session, seq)) STRICT, WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS side(bank TEXT NOT NULL REFERENCES banks(id) ON DELETE CASCADE, k TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(bank, k)) STRICT, WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY, body BLOB NOT NULL, hash TEXT NOT NULL) STRICT;`);
-    this.checkKey();
+    // With the wrong key nothing may stay open: Windows would keep the file locked.
+    try { this.checkKey(); } catch (e) { this.db.close(); throw e; }
     this.keys = new Map();
     this.cache = new Map();
   }
