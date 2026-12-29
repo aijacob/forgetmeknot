@@ -57,8 +57,12 @@ export class Store {
       CREATE TABLE IF NOT EXISTS banks(id TEXT PRIMARY KEY, name_tag TEXT UNIQUE NOT NULL, wrapped BLOB NOT NULL, body BLOB NOT NULL, version INTEGER NOT NULL DEFAULT 0) STRICT;
       CREATE TABLE IF NOT EXISTS records(id TEXT PRIMARY KEY, bank TEXT NOT NULL REFERENCES banks(id) ON DELETE CASCADE, body BLOB NOT NULL) STRICT;
       CREATE INDEX IF NOT EXISTS records_bank ON records(bank);
+      CREATE TABLE IF NOT EXISTS sessions(id TEXT PRIMARY KEY, bank TEXT NOT NULL REFERENCES banks(id) ON DELETE CASCADE, body BLOB NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS turns(session TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE, seq INTEGER NOT NULL, body BLOB NOT NULL, PRIMARY KEY(session, seq)) STRICT, WITHOUT ROWID;
+      CREATE TABLE IF NOT EXISTS side(bank TEXT NOT NULL REFERENCES banks(id) ON DELETE CASCADE, k TEXT NOT NULL, body BLOB NOT NULL, PRIMARY KEY(bank, k)) STRICT, WITHOUT ROWID;
       CREATE TABLE IF NOT EXISTS audit(seq INTEGER PRIMARY KEY, body BLOB NOT NULL, hash TEXT NOT NULL) STRICT;`);
-    this.checkKey();
+    // With the wrong key nothing may stay open: Windows would keep the file locked.
+    try { this.checkKey(); } catch (e) { this.db.close(); throw e; }
     this.keys = new Map();
     this.cache = new Map();
   }
@@ -157,6 +161,17 @@ export class Store {
     });
   }
 
+  renameBank(name, next) {
+    return this.tx(() => {
+      const row = this.bankRow(name);
+      if (!row) throw Object.assign(new Error(`no bank named "${name}"`), { status: 404 });
+      if (this.bankRow(next)) throw Object.assign(new Error(`bank "${next}" already exists`), { status: 409 });
+      const { id, version, ...body } = this.decodeBank(row);
+      this.db.prepare('UPDATE banks SET name_tag=?, body=?, version=version+1 WHERE id=?').run(this.nameTag(next), seal(this.bankKey(row), JSON.stringify({ ...body, name: next }), `bank:${id}`), id);
+      this.audit('bank.rename', { bank: id });
+      return this.getBank(next);
+    });
+  }
   listBanks() { return this.db.prepare('SELECT * FROM banks').all().map((r) => this.decodeBank(r)); }
 
   // Dropping the wrapped key makes any leftover copy of the rows unreadable, on top of secure_delete.
@@ -229,6 +244,56 @@ export class Store {
     });
   }
 
+  // ---- side notes: small encrypted values that change often, such as how often a memory was used.
+  // They do not touch the bank's version, so writing one never forces the index to be rebuilt.
+  getSide(bank, k) {
+    const row = this.bankRow(bank);
+    const r = row && this.db.prepare('SELECT body FROM side WHERE bank=? AND k=?').get(row.id, k);
+    return r ? JSON.parse(open(this.bankKey(row), r.body, `side:${row.id}:${k}`)) : null;
+  }
+  setSide(bank, k, v) {
+    const row = this.bankRow(bank);
+    if (row) this.db.prepare('INSERT INTO side VALUES(?,?,?) ON CONFLICT(bank,k) DO UPDATE SET body=excluded.body').run(row.id, k, seal(this.bankKey(row), JSON.stringify(v), `side:${row.id}:${k}`));
+  }
+
+  trimSide(bank, start, keep) { const row = this.bankRow(bank); if (row) this.db.prepare('DELETE FROM side WHERE bank=? AND k IN (SELECT k FROM side WHERE bank=? AND k >= ? AND k < ?  ORDER BY k LIMIT -1 OFFSET ?)').run(row.id, row.id, start, `${start}\uffff`, keep); }
+
+  // ---- sessions: whole conversations, kept apart from memories ----
+  sessionId(bankRow, name) { return hmac(this.bankKey(bankRow), `session:${name}`).slice(0, 32); }
+  getSession(bank, name) {
+    const row = this.bankRow(bank);
+    if (!row) return null;
+    const id = this.sessionId(row, name);
+    const r = this.db.prepare('SELECT body FROM sessions WHERE id=? AND bank=?').get(id, row.id);
+    return r ? { id, ...JSON.parse(open(this.bankKey(row), r.body, `session:${id}`)) } : null;
+  }
+  listSessions(bank) {
+    const row = this.bankRow(bank);
+    return row ? this.db.prepare('SELECT id, body FROM sessions WHERE bank=?').all(row.id).map((r) => ({ id: r.id, ...JSON.parse(open(this.bankKey(row), r.body, `session:${r.id}`)) })) : [];
+  }
+  putSession(bank, name, patch, turns = []) {
+    return this.tx(() => {
+      const row = this.bankRow(bank);
+      if (!row) throw new Error(`no bank named "${bank}"`);
+      const key = this.bankKey(row);
+      const { id, ...cur } = this.getSession(bank, name) ?? { id: this.sessionId(row, name), name, started: Date.now(), next: 0, seen: [] };
+      const next = { ...cur, ...patch, updated: patch.updated ?? Date.now() };
+      const add = [];
+      for (const t of turns) { if (t.key && next.seen.includes(t.key)) continue; if (t.key) next.seen.push(t.key); add.push({ ...t, seq: next.next++ }); }
+      next.seen = next.seen.slice(-5000);
+      this.db.prepare('INSERT INTO sessions VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body').run(id, row.id, seal(key, JSON.stringify(next), `session:${id}`));
+      const ins = this.db.prepare('INSERT INTO turns VALUES(?,?,?)');
+      for (const t of add) ins.run(id, t.seq, seal(key, JSON.stringify(t), `turn:${id}:${t.seq}`));
+      return { id, ...next, added: add };
+    });
+  }
+  turns(bank, sessionId, { from = 0, limit = 1e6 } = {}) {
+    const row = this.bankRow(bank);
+    return this.db.prepare('SELECT t.seq, t.body FROM turns t JOIN sessions s ON s.id=t.session WHERE s.bank=? AND t.session=? AND t.seq>=? ORDER BY t.seq LIMIT ?').all(row.id, sessionId, from, limit).map((r) => JSON.parse(open(this.bankKey(row), r.body, `turn:${sessionId}:${r.seq}`)));
+  }
+  dropTurn(sessionId, seq) { this.db.prepare('DELETE FROM turns WHERE session=? AND seq=?').run(sessionId, seq); }
+  dropSession(bank, sessionId) { const row = this.bankRow(bank); return row ? this.db.prepare('DELETE FROM sessions WHERE id=? AND bank=?').run(sessionId, row.id).changes > 0 : false; }
+
   // ---- audit log: a keyed hash chain. Entries carry ids and counts, never memory text. ----
   audit(op, detail = {}) {
     const run = () => {
@@ -298,6 +363,7 @@ export class Store {
           xor(digest, rowHash(r.id, r.body));
           try { open(this.bankKey(row), r.body, `rec:${row.id}:${r.id}`); } catch { problems.push(`record ${r.id} failed its integrity check`); }
         }
+        for (const x of this.db.prepare('SELECT id, body FROM sessions WHERE bank=?').all(row.id)) { try { open(this.bankKey(row), x.body, `session:${x.id}`); this.turns(b.name, x.id); } catch { problems.push(`session ${x.id} failed its integrity check`); } }
         if (digest.toString('hex') !== (b.digest ?? GENESIS)) problems.push(`bank ${row.id}: rows were removed or replaced`);
       } catch { problems.push(`bank ${row.id} failed its integrity check`); }
     }

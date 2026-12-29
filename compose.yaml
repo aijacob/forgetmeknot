@@ -1,0 +1,16 @@
+# docker compose up -d
+# docker compose exec app node src/cli.js token create --access admin --name me
+# then open http://127.0.0.1:7433 and paste the token
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    # Keep 127.0.0.1 here. Without it the app is open to your whole network, without encryption.
+    ports: ["127.0.0.1:7433:7433"]
+    volumes: ["memory:/data"]
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  memory:

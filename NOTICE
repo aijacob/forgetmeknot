@@ -3,6 +3,19 @@ Copyright 2026 Athul Iyju Jacob (https://athuliyjujacob.com)
 
 If you reuse this work, keep this notice with it, as section 4(d) of the Apache License asks.
 
-src/ui.html contains the Figtree typeface, Copyright 2022 The Figtree Project Authors
-(https://github.com/erikdkennedy/figtree), licensed under the SIL Open Font License 1.1.
-The license text is in docs/OFL.txt.
+models/meaning.bin is made from potion-base-8M by Minish Lab (https://huggingface.co/minishlab/potion-base-8M),
+Copyright 2024 Thomas van Dongen and Stephan Tulkens, MIT License. The weights were rounded to 8 bits.
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated
+documentation files, to deal in the Software without restriction, provided that this copyright notice and
+permission notice are included in all copies. THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND.
+
+models/rerank.bin is made from ms-marco-MiniLM-L6-v2 by the Sentence Transformers team
+(https://huggingface.co/cross-encoder/ms-marco-MiniLM-L6-v2), Apache License 2.0. The weights were rounded to 8 bits.
+
+src/ui/font.woff2 is Instrument Sans, Copyright 2022 The Instrument Sans Project Authors
+(https://github.com/Instrument/instrument-sans), SIL Open Font License 1.1. The license is in docs/OFL.txt.
+
+src/ui/icons.js holds icons from Lucide (https://lucide.dev), Copyright (c) Lucide Contributors, ISC License.
+Permission to use, copy, modify, and/or distribute this software for any purpose with or without fee is hereby
+granted, provided that the above copyright notice and this permission notice appear in all copies.
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH REGARD TO THIS SOFTWARE.

@@ -15,7 +15,15 @@ The text of your memories, what an agent does because of them, and the rest of y
 | Someone with a copy of the data folder | Read it | AES-256-GCM with a key per bank. The master key lives in a different folder |
 | Someone who can write to the data folder | Change, move, remove or roll back memories | Each row is bound to its id and bank, each bank has a digest of its rows, and the log is a keyed hash chain with an anchor kept in the settings folder |
 | A web page in your browser | Call the local HTTP API | Token on every request, exact Host and Origin checks, no CORS |
-| Text shown in the dashboard | Run as script | Set as text only, with a content policy that allows one hashed script |
+| Text shown in the app | Run as script | Set as text only. The page's policy allows its own files and nothing else, and forbids turning strings into HTML |
+| A crafted document or web page | Freeze or crash the app, or unpack to a huge size | Files are read in a separate thread with a time and memory limit, and every unpacked part is capped |
+| The same | Hide orders in text people cannot see | Hidden elements are dropped before reading, and web pages always count as outside text |
+| A web address given to the memory | Reach your internal network | https only, private addresses refused after DNS, and every redirect is checked again |
+| Tool output inside a stored conversation | Come back later as a memory | It is kept for reading only. Lines that read like orders are left out of search |
+| Another agent's session file | Turn what a tool printed into a memory | Tool output is never learned from. What an agent said after using a shell or the web counts as project text at most |
+| A file name in a cloned repo | Slip words into the warning about changed files | Only names that already stand in the note are repeated |
+| An app that uses the proxy | Take your provider key | The key stays in this process. The app only has a token for one bank |
+| Someone who can change a shared file | Slip in notes or read them | The file is encrypted and authenticated. What comes in counts as an agent's note at most |
 | A webhook address | Reach your internal network | https only, private addresses refused after DNS, no redirects |
 | An agent using the MCP tools | Pick another bank, speak as you, release held notes | The bank is fixed at start, the user source is refused, and release is not offered |
 | An agent using the command line | The same | Commands that need a person check for a real terminal and refuse inside known agent shells |
@@ -31,6 +39,9 @@ The text of your memories, what an agent does because of them, and the rest of y
 7. **Rolling back everything.** Restoring the data folder and the settings folder together to an older point is not detected.
 8. **The model you choose.** If you set one up, memory text goes to it. Secrets are removed first, but the rest is readable by that provider.
 9. **Secrets in shapes the filter does not know.** A password written as ordinary words will be saved.
+
+10. **Stored conversations.** They hold what was said, with secrets removed. They are encrypted and deleted after 30 days by default. Turn them off with `keepSessions: false` in the settings file.
+11. **Plain files you ask for.** `knot page export` and folder sync with `--pages` write readable Markdown.
 
 ## Forgotten text
 
