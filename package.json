@@ -1,6 +1,6 @@
 {
   "name": "forgetmeknot",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Encrypted, local-first memory for AI agents. No server, no API key, no poisoned memories.",
   "type": "module",
   "bin": { "forgetmeknot": "src/cli.js", "knot": "src/cli.js" },
@@ -8,7 +8,7 @@
   "exports": { ".": { "types": "./src/index.d.ts", "default": "./src/index.js" }, "./wrap": "./src/wrap.js" },
   "engines": { "node": ">=22.13" },
   "scripts": { "test": "node --test --test-timeout=120000 --test-force-exit \"test/*.test.js\"", "bench": "node bench/locomo.mjs" },
-  "files": ["src", "models", "hooks", "skills", ".claude-plugin", "clients", "docs", "assets", "README.md", "SECURITY.md", "CHANGELOG.md", "LICENSE", "NOTICE"],
+  "files": ["src", "models", "hooks", "skills", ".claude-plugin", "clients", "!**/__pycache__", "docs", "assets", "README.md", "SECURITY.md", "CHANGELOG.md", "LICENSE", "NOTICE"],
   "keywords": ["agent-memory", "ai-memory", "mcp", "mcp-server", "llm", "ai-agents", "encryption", "prompt-injection", "local-first"],
   "author": "Athul Iyju Jacob <aijacob@oldport.ae> (https://athuliyjujacob.com)",
   "license": "Apache-2.0",

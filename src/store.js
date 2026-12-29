@@ -42,9 +42,9 @@ export class Store {
     ensurePrivateDir(dirs.data);
     this.config = this.readConfig();
     this.file = path.join(dirs.data, 'memory.db');
-    const existed = fs.existsSync(this.file);
-    if (existed && fs.lstatSync(this.file).isSymbolicLink()) throw new Error('refusing to open a symlinked database');
-    if (!existed) fs.closeSync(fs.openSync(this.file, 'wx', 0o600));
+    // Another process may create it in the same instant. Then its file is used.
+    if (!fs.existsSync(this.file)) try { fs.closeSync(fs.openSync(this.file, 'wx', 0o600)); } catch (e) { if (e.code !== 'EEXIST') throw e; }
+    if (fs.lstatSync(this.file).isSymbolicLink()) throw new Error('refusing to open a symlinked database');
     const k = loadMasterKey(dirs.config, { env, config: this.config });
     this.keySource = k.source;
     this.master = subkey(k.key, 'wrap');
